@@ -178,6 +178,17 @@ func (f *Feature) pick(ctx context.Context, in *core.Interaction, k core.Kind, i
 	if err != nil {
 		return f.fail(ctx, in, err)
 	}
+	cant := core.Message{Content: "**" + r.Name + "** can't be requested."}
+	switch r.Reason {
+	case "quota_exceeded":
+		if k == core.KindMovie || !r.Requestable {
+			return f.answer(ctx, in, core.Message{Content: "You've reached your request limit for now."})
+		}
+	case "requests_disabled", "blocked":
+		if k == core.KindMovie || !r.Requestable {
+			return f.answer(ctx, in, cant)
+		}
+	}
 	if k == core.KindMovie {
 		switch {
 		case r.Availability == "available" || (r.ContentID != "" && !r.Requestable):

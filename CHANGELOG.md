@@ -18,6 +18,9 @@ Fixes found by checking the bot against the Silo the homelab runs.
 - `/link`, `/alerts` and Forget me acknowledge Discord before slow work.
 - `/status` shows where each request stands (Silo's state, the plugin's wording, the decline
   reason), and search results that cannot be requested say why.
+- A member over their request quota sees Silo's own quota text instead of the generic failure,
+  and the Request button is not offered once Silo says the title cannot be requested (quota,
+  requests off, blocked), for shows as well as movies.
 - A stored key that Silo no longer has is dropped at the next reconcile ("gone from Silo"), and
   the next command makes a fresh one.
 

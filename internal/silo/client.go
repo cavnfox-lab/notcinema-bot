@@ -122,15 +122,16 @@ func (c *Client) callH(ctx context.Context, op, method, path string, q url.Value
 // httpErr keeps the status and body of a refusal for callers that read them.
 type httpErr struct {
 	error
-	code int
-	data []byte
+	code   int
+	data   []byte
+	header http.Header
 }
 
 func (h httpErr) Unwrap() error { return h.error }
 
 func statusErr(op string, resp *http.Response, data []byte) error {
 	err := statusErr1(op, resp)
-	return httpErr{err, resp.StatusCode, data}
+	return httpErr{err, resp.StatusCode, data, resp.Header}
 }
 
 func statusErr1(op string, resp *http.Response) error {
@@ -221,6 +222,13 @@ func (c *Client) CreateRequest(ctx context.Context, v core.Viewer, r core.NewReq
 				msg = "Silo refused the request."
 			}
 			return core.Request{}, core.Refused{Message: msg}
+		}
+		// Over quota Silo answers 429 with its own text and no Retry-After;
+		// its general rate limiter sends Retry-After and stays a rate limit.
+		if errors.As(err, &h) && h.code == http.StatusTooManyRequests && h.header.Get("Retry-After") == "" {
+			if msg := problemText(h.data); strings.HasPrefix(msg, "Request quota exceeded") {
+				return core.Request{}, core.Refused{Message: msg}
+			}
 		}
 		return core.Request{}, err
 	}

@@ -557,3 +557,38 @@ var (
 	_ core.Silo      = (*Client)(nil)
 	_ core.SiloAdmin = adminClient{}
 )
+
+func TestCreateRequest_QuotaExceeded(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(429)
+		_, _ = w.Write([]byte(`{"type":"https://siloserver.org/docs/api/v2/problems/rate_limited","title":"Rate limited","status":429,"detail":"Request quota exceeded: 5 of 5 requests used in the last 7 days."}`))
+	})
+	_, err := c.CreateRequest(context.Background(), viewer, core.NewRequest{Kind: core.KindMovie, TMDBID: 1})
+	var ref core.Refused
+	if !errors.As(err, &ref) || ref.Message != "Request quota exceeded: 5 of 5 requests used in the last 7 days." {
+		t.Fatalf("err = %v", err)
+	}
+	if errors.Is(err, core.ErrRateLimited) {
+		t.Fatal("quota is not a rate limit")
+	}
+}
+
+func TestCreateRequest_RateLimitedStays(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "3")
+		w.WriteHeader(429)
+		_, _ = w.Write([]byte(`{"type":"https://siloserver.org/docs/api/v2/problems/rate_limited","title":"Rate limited","status":429,"detail":"Request quota exceeded: 5 of 5 requests used in the last 7 days."}`))
+	})
+	_, err := c.CreateRequest(context.Background(), viewer, core.NewRequest{Kind: core.KindMovie, TMDBID: 1})
+	if !errors.Is(err, core.ErrRateLimited) {
+		t.Fatalf("err = %v", err)
+	}
+	c = serve(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(429)
+		_, _ = w.Write([]byte(`{"title":"Rate limited","status":429,"detail":"Too many requests; slow down."}`))
+	})
+	_, err = c.CreateRequest(context.Background(), viewer, core.NewRequest{Kind: core.KindMovie, TMDBID: 1})
+	if !errors.Is(err, core.ErrRateLimited) {
+		t.Fatalf("err = %v", err)
+	}
+}

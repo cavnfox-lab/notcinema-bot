@@ -649,3 +649,50 @@ func TestDefer_BeforeWork(t *testing.T) {
 		t.Fatalf("DeferUpdate calls %d", n)
 	}
 }
+
+func TestPick_Reasons(t *testing.T) {
+	for _, k := range []core.Kind{core.KindMovie, core.KindShow} {
+		for _, tc := range []struct {
+			reason, want string
+			watch        bool
+		}{
+			{"quota_exceeded", "You've reached your request limit for now.", false},
+			{"requests_disabled", "**T** can't be requested.", false},
+			{"blocked", "**T** can't be requested.", false},
+		} {
+			_, f, s, _ := setup(t)
+			s.detail = core.SearchResult{TMDBID: 5, Kind: k, Name: "T", Reason: tc.reason}
+			s.seasons = []core.Season{{Number: 1, Availability: "missing"}}
+			if err := press(f, "1", "requests:pick:"+string(k)+":5"); err != nil {
+				t.Fatal(err)
+			}
+			m, eph := last(t, f)
+			if m.Content != tc.want || m.Select != nil || !eph {
+				t.Fatalf("%s %s: %+v eph=%v", k, tc.reason, m, eph)
+			}
+			if _, ok := find(m, "Request"); ok {
+				t.Fatalf("%s %s offers a request", k, tc.reason)
+			}
+		}
+	}
+}
+
+func TestPick_MovieAlreadyRequestedAndAvailable(t *testing.T) {
+	_, f, s, _ := setup(t)
+	s.detail = core.SearchResult{TMDBID: 5, Kind: core.KindMovie, Name: "T", Reason: "already_requested"}
+	if err := press(f, "1", "requests:pick:movie:5"); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := last(t, f); m.Content != "**T** is already requested." {
+		t.Fatalf("%+v", m)
+	}
+	_, f, s, _ = setup(t)
+	s.detail = core.SearchResult{TMDBID: 5, Kind: core.KindMovie, Name: "T", Reason: "already_available", ContentID: "abc"}
+	if err := press(f, "1", "requests:pick:movie:5"); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := last(t, f)
+	if b, ok := find(m, "Watch"); m.Content != "Already on NotCinema." || !ok || b.URL != "https://notcinema.com/item/abc" {
+		t.Fatalf("%+v", m)
+	}
+}
