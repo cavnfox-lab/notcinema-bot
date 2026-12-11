@@ -87,8 +87,10 @@ func setup(t *testing.T) *env {
 func movie(id, name string) core.NewItem {
 	return core.NewItem{ContentID: core.ContentID(id), Kind: core.KindMovie, Name: name, Year: 2020, PosterURL: "http://silo/p/" + id, AddedAt: coretest.Now}
 }
-func ep(id, series, name string, at time.Time) core.NewItem {
-	return core.NewItem{ContentID: core.ContentID(id), SeriesID: core.ContentID(series), Kind: core.KindShow, Name: name, Year: 2021, AddedAt: at}
+
+// season is season n of a show getting episodes, as the adapter reports it.
+func season(series, name string, n int, at time.Time) core.NewItem {
+	return core.NewItem{ContentID: core.ContentID(series), Kind: core.KindShow, Name: name, Year: 2021, Season: n, PosterURL: "http://silo/p/" + series, AddedAt: at}
 }
 
 func (e *env) sends() []core.Message {
@@ -104,7 +106,7 @@ func (e *env) sends() []core.Message {
 
 func TestAnnounce_FirstRunSilent(t *testing.T) {
 	e := setup(t)
-	e.silo.set(movie("m1", "One"), ep("e1", "s1", "Show", e.now))
+	e.silo.set(movie("m1", "One"), season("s1", "Show", 1, e.now), season("s2", "Other", 3, e.now))
 	New(e.d).Check(context.Background())
 	if n := len(e.sends()); n != 0 {
 		t.Fatalf("first run posted %d", n)
@@ -151,21 +153,162 @@ func TestAnnounce_NewMovie(t *testing.T) {
 	}
 }
 
-func TestAnnounce_NewShowOnce(t *testing.T) {
+// Season 1 of a show the bot does not know is the new-title post.
+func TestAnnounce_NewShowSeason1TitlePost(t *testing.T) {
 	e := setup(t)
 	f := New(e.d)
 	e.silo.set(movie("m1", "One"))
 	f.Check(context.Background())
-	e.silo.set(ep("e1", "s1", "Show", e.now), ep("e2", "s1", "Show", e.now), ep("e3", "s1", "Show", e.now))
+	e.silo.set(season("s1", "Show", 1, e.now))
 	f.Check(context.Background())
 	got := e.sends()
-	if len(got) != 1 || got[0].Rows[0][0].URL != "https://notcinema.com/item/s1" {
+	if len(got) != 1 {
 		t.Fatalf("posts %+v", got)
 	}
-	e.silo.set(ep("e4", "s1", "Show", e.now))
+	m := got[0]
+	if m.Embeds[0].Title != "Show (2021)" || m.Rows[0][0].URL != "https://notcinema.com/item/s1" || len(m.Files) != 1 {
+		t.Fatalf("post %+v", m)
+	}
+	e.silo.set(season("s1", "Show", 1, e.now.Add(time.Hour)))
 	f.Check(context.Background())
 	if len(e.sends()) != 1 {
 		t.Fatal("show announced twice")
+	}
+}
+
+// A later season of a show is its own post, named by the show, with the
+// show's poster and link.
+func TestAnnounce_LaterSeasonPost(t *testing.T) {
+	e := setup(t)
+	f := New(e.d)
+	e.silo.set(movie("m1", "One"))
+	f.Check(context.Background())
+	e.silo.set(season("series:bm", "Black_Mirror", 2, e.now))
+	f.Check(context.Background())
+	got := e.sends()
+	if len(got) != 1 {
+		t.Fatalf("posts %+v", got)
+	}
+	m := got[0]
+	if d := m.Embeds[0].Description; d != `**Black\_Mirror** — Season 2 is on NotCinema` {
+		t.Fatalf("description %q", d)
+	}
+	if m.Embeds[0].Title != "" {
+		t.Fatalf("title %q", m.Embeds[0].Title)
+	}
+	b := m.Rows[0][0]
+	if b.Label != "Watch" || b.URL != "https://notcinema.com/item/series:bm" || b.Style != core.ButtonLink {
+		t.Fatalf("button %+v", b)
+	}
+	if len(m.Files) != 1 || m.Embeds[0].Image != "attachment://poster.png" {
+		t.Fatalf("poster %+v", m.Embeds[0])
+	}
+}
+
+// New episodes of a season already announced never post again.
+func TestAnnounce_WeeklyEpisodesNoRepost(t *testing.T) {
+	e := setup(t)
+	f := New(e.d)
+	e.silo.set(movie("m1", "One"))
+	f.Check(context.Background())
+	e.silo.set(season("s1", "Show", 2, e.now))
+	f.Check(context.Background())
+	for week := 1; week <= 6; week++ {
+		// Between episodes the season leaves the two-day window.
+		e.now = coretest.Now.Add(time.Duration(week)*7*24*time.Hour - 72*time.Hour)
+		e.silo.set(movie("m1", "One"))
+		f.Check(context.Background())
+		e.now = coretest.Now.Add(time.Duration(week) * 7 * 24 * time.Hour)
+		e.silo.set(season("s1", "Show", 2, e.now))
+		f.Check(context.Background())
+	}
+	if n := len(e.sends()); n != 1 {
+		t.Fatalf("posts = %d, want the one for season 2", n)
+	}
+}
+
+// Several seasons of one show in one check make one post: the newest season
+// named, or the new-title post when season 1 came with them.
+func TestAnnounce_MultiSeasonOnePost(t *testing.T) {
+	e := setup(t)
+	f := New(e.d)
+	e.silo.set(movie("m1", "One"))
+	f.Check(context.Background())
+	e.silo.set(
+		season("old", "Old Show", 2, e.now.Add(-time.Hour)),
+		season("old", "Old Show", 3, e.now.Add(-2*time.Hour)),
+		season("new", "New Show", 1, e.now.Add(-3*time.Hour)),
+		season("new", "New Show", 2, e.now.Add(-4*time.Hour)),
+		season("new", "New Show", 3, e.now.Add(-5*time.Hour)),
+	)
+	f.Check(context.Background())
+	got := e.sends()
+	if len(got) != 2 {
+		t.Fatalf("posts = %d, want one per show: %+v", len(got), got)
+	}
+	if d := got[0].Embeds[0].Description; d != "**Old Show** — Season 3 is on NotCinema" {
+		t.Fatalf("first post %q", d)
+	}
+	if got[1].Embeds[0].Title != "New Show (2021)" || got[1].Rows[0][0].URL != "https://notcinema.com/item/new" {
+		t.Fatalf("second post %+v", got[1].Embeds[0])
+	}
+}
+
+// Season 1 of a show the bot already knows (its later season is airing)
+// adds nothing to say.
+func TestAnnounce_KnownShowSeason1Silent(t *testing.T) {
+	e := setup(t)
+	f := New(e.d)
+	e.silo.set(movie("m1", "One"))
+	f.Check(context.Background())
+	e.silo.set(season("s1", "Show", 2, e.now))
+	f.Check(context.Background())
+	e.silo.set(season("s1", "Show", 2, e.now), season("s1", "Show", 1, e.now))
+	f.Check(context.Background())
+	if n := len(e.sends()); n != 1 {
+		t.Fatalf("posts = %d", n)
+	}
+}
+
+func TestAnnounce_SpecialsIgnored(t *testing.T) {
+	e := setup(t)
+	f := New(e.d)
+	e.silo.set(movie("m1", "One"))
+	f.Check(context.Background())
+	e.silo.set(movie("m1", "One"), season("s1", "Show", 0, e.now))
+	f.Check(context.Background())
+	if n := len(e.sends()); n != 0 {
+		t.Fatalf("specials posted %d", n)
+	}
+	var st doc
+	_ = e.d.Store.Load(storeDoc, &st)
+	if len(st.Seen) != 1 {
+		t.Fatalf("seen %v", st.Seen)
+	}
+}
+
+// A store saved before seasons were tracked learns the seasons on the
+// screen silently, so the upgrade does not announce every airing show;
+// movies still post.
+func TestAnnounce_UpgradeLearnsSeasonsSilently(t *testing.T) {
+	e := setup(t)
+	old := map[string]any{"seen": map[string]time.Time{"m1": e.now, "s-known": e.now}}
+	if err := e.d.Store.Save(storeDoc, old); err != nil {
+		t.Fatal(err)
+	}
+	f := New(e.d)
+	e.silo.set(movie("m1", "One"), movie("m2", "Two"), season("s-known", "Known", 1, e.now), season("s-air", "Airing", 3, e.now))
+	f.Check(context.Background())
+	got := e.sends()
+	if len(got) != 1 || got[0].Embeds[0].Title != "Two (2020)" {
+		t.Fatalf("posts %+v", got)
+	}
+	f.Check(context.Background())
+	e.silo.set(season("s-air", "Airing", 3, e.now), season("s-air", "Airing", 4, e.now))
+	f.Check(context.Background())
+	got = e.sends()
+	if len(got) != 2 || got[1].Embeds[0].Description != "**Airing** — Season 4 is on NotCinema" {
+		t.Fatalf("posts %+v", got)
 	}
 }
 
@@ -262,15 +405,13 @@ func TestAnnounce_SendWithFileFailsRetriesWithout(t *testing.T) {
 func TestAnnounce_StillListedShowNotReannounced(t *testing.T) {
 	e := setup(t)
 	f := New(e.d)
-	e.silo.set(ep("e1", "s1", "Show", e.now))
+	e.silo.set(season("s1", "Show", 1, e.now))
 	f.Check(context.Background())
 	for day := 10; day <= 40; day += 10 {
 		e.now = coretest.Now.Add(time.Duration(day) * 24 * time.Hour)
-		e.silo.set(ep("e2", "s1", "Show", e.now))
+		e.silo.set(season("s1", "Show", 1, e.now))
 		f.Check(context.Background())
 	}
-	e.silo.set(ep("e3", "s1", "Show", e.now))
-	f.Check(context.Background())
 	if n := len(e.sends()); n != 0 {
 		t.Fatalf("show announced again: %d", n)
 	}

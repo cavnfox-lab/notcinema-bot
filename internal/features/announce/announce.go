@@ -1,6 +1,6 @@
-// Package announce posts newly added movies, and new shows once each, to the
-// announcements channel. It asks Silo what was added recently every five
-// minutes and remembers what it has seen.
+// Package announce posts newly added movies, and each season of a show once,
+// to the announcements channel. It asks Silo what was added recently every
+// five minutes and remembers what it has seen.
 package announce
 
 import (
@@ -36,10 +36,25 @@ var mdEscaper = strings.NewReplacer(
 	`#`, `\#`, `@`, "@​",
 )
 
-// doc is the saved state: each id (a movie, or a show's series id) and when
-// it was first seen. An empty, non-nil Seen means "first run done".
+// doc is the saved state: each key and when it was last listed. Keys are a
+// movie's id, a show's id (the show is known) and "<show id>#<season>" (that
+// season was announced or learned). An empty, non-nil Seen means "first run
+// done".
 type doc struct {
 	Seen map[string]time.Time `json:"seen"`
+	// Version 2 added the season keys. A store from before learns the seasons
+	// it lists silently once, so the upgrade does not announce every show
+	// that is airing.
+	Version int `json:"version,omitempty"`
+}
+
+const docVersion = 2
+
+// post is one announcement to make: a movie or a show's new-title post, or
+// a later season of a show (Season > 0).
+type post struct {
+	it     core.NewItem
+	season int
 }
 
 // Feature is the announcer.
@@ -90,15 +105,13 @@ func (f *Feature) problem(ctx context.Context, err error) {
 	}
 }
 
-// key is the id a title is remembered by, and the id its link points to.
-func key(it core.NewItem) string {
-	if it.Kind == core.KindShow && it.SeriesID != "" {
-		return string(it.SeriesID)
-	}
-	return string(it.ContentID)
-}
+func seasonKey(show core.ContentID, n int) string { return fmt.Sprintf("%s#%d", show, n) }
 
-// Check reads what Silo added lately and posts what has not been seen.
+// Check reads what Silo added lately and posts what has not been seen. A
+// show posts once per season, when that season first shows up: the
+// new-title post when season 1 arrives for a show the bot does not know,
+// else "Season N" for the newest new season. Several seasons of one show in
+// one check make one post. Specials are never items.
 func (f *Feature) Check(ctx context.Context) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -127,21 +140,76 @@ func (f *Feature) Check(ctx context.Context) {
 	if first {
 		st.Seen = map[string]time.Time{}
 	}
+	upgrade := !first && st.Version < docVersion
+	st.Version = docVersion
 
 	sort.SliceStable(items, func(i, j int) bool { return items[i].AddedAt.After(items[j].AddedAt) })
-	var fresh []core.NewItem
+	type show struct {
+		known       bool
+		item        core.NewItem // its newest new season
+		hasSeason1  bool
+		latest      time.Time
+		freshSeason bool
+	}
+	shows := map[core.ContentID]*show{}
+	var order []core.ContentID
+	var fresh []post
 	for _, it := range items {
-		k := key(it)
-		if k == "" {
+		if it.ContentID == "" {
 			continue
 		}
+		if it.Kind != core.KindShow {
+			k := string(it.ContentID)
+			_, known := st.Seen[k]
+			st.Seen[k] = now // still listed: keep it from aging out
+			if !known {
+				fresh = append(fresh, post{it: it})
+			}
+			continue
+		}
+		if it.Season < 1 {
+			continue
+		}
+		sh := shows[it.ContentID]
+		if sh == nil {
+			_, known := st.Seen[string(it.ContentID)]
+			sh = &show{known: known}
+			shows[it.ContentID] = sh
+			order = append(order, it.ContentID)
+		}
+		k := seasonKey(it.ContentID, it.Season)
 		_, known := st.Seen[k]
-		st.Seen[k] = now // still listed: keep it from aging out
+		st.Seen[k] = now
 		if known {
 			continue
 		}
-		fresh = append(fresh, it)
+		if !sh.freshSeason || it.Season > sh.item.Season {
+			sh.item = it
+		}
+		if !sh.freshSeason || it.AddedAt.After(sh.latest) {
+			sh.latest = it.AddedAt
+		}
+		sh.freshSeason = true
+		sh.hasSeason1 = sh.hasSeason1 || it.Season == 1
 	}
+	for _, id := range order {
+		sh := shows[id]
+		st.Seen[string(id)] = now
+		switch {
+		case !sh.freshSeason || upgrade:
+			// nothing new, or learned silently once after an upgrade
+		case !sh.known && sh.hasSeason1:
+			it := sh.item
+			it.AddedAt = sh.latest
+			fresh = append(fresh, post{it: it})
+		case sh.item.Season > 1:
+			it := sh.item
+			it.AddedAt = sh.latest
+			fresh = append(fresh, post{it: it, season: it.Season})
+		}
+		// Season 1 again for a show the bot knows: nothing to say.
+	}
+	sort.SliceStable(fresh, func(i, j int) bool { return fresh[i].it.AddedAt.After(fresh[j].it.AddedAt) })
 	for k, t := range st.Seen {
 		if now.Sub(t) > keepFor {
 			delete(st.Seen, k)
@@ -157,11 +225,11 @@ func (f *Feature) Check(ctx context.Context) {
 		return
 	}
 	posted := 0
-	for _, it := range fresh {
+	for _, p := range fresh {
 		if posted >= maxPosts || ctx.Err() != nil {
 			break
 		}
-		m, ok := f.message(ctx, it)
+		m, ok := f.message(ctx, p)
 		if !ok {
 			continue
 		}
@@ -183,7 +251,11 @@ func (f *Feature) Check(ctx context.Context) {
 	}
 }
 
-func (f *Feature) message(ctx context.Context, it core.NewItem) (core.Message, bool) {
+// message is the new-title post (title and year), or for a later season of
+// a show "**{Show}** — Season {N} is on NotCinema"; both carry the poster
+// and a Watch button to the title.
+func (f *Feature) message(ctx context.Context, p post) (core.Message, bool) {
+	it := p.it
 	name := core.Clean(strings.Join(strings.Fields(it.Name), " "))
 	if name == "" {
 		return core.Message{}, false
@@ -196,6 +268,10 @@ func (f *Feature) message(ctx context.Context, it core.NewItem) (core.Message, b
 		title += fmt.Sprintf(" (%d)", it.Year)
 	}
 	e := core.Embed{Title: title, Color: colorNew, Time: f.d.Now()}
+	if p.season > 0 {
+		e.Title = ""
+		e.Description = fmt.Sprintf("**%s** — Season %d is on NotCinema", mdEscaper.Replace(name), p.season)
+	}
 	m := core.Message{}
 	if it.PosterURL != "" {
 		pc, cancel := context.WithTimeout(ctx, posterWait)
@@ -216,6 +292,6 @@ func (f *Feature) message(ctx context.Context, it core.NewItem) (core.Message, b
 		}
 	}
 	m.Embeds = []core.Embed{e}
-	m.Rows = [][]core.Button{{{Label: "Watch", URL: siteItemURL + key(it), Style: core.ButtonLink}}}
+	m.Rows = [][]core.Button{{{Label: "Watch", URL: siteItemURL + string(it.ContentID), Style: core.ButtonLink}}}
 	return m, true
 }

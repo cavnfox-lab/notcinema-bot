@@ -221,7 +221,7 @@ func (w wireItem) season() (core.NewItem, bool) {
 	}
 	id := core.ContentID(w.SeriesID)
 	return core.NewItem{
-		ContentID: id, SeriesID: id, Kind: core.KindShow, Name: w.SeriesTitle,
+		ContentID: id, Kind: core.KindShow, Name: w.SeriesTitle,
 		Year: w.Year, Season: *w.SeasonNumber, PosterURL: poster, AddedAt: w.AddedAt,
 	}, true
 }
