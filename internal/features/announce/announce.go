@@ -24,6 +24,8 @@ const (
 	maxPosts    = 10 // per check, so a bulk import cannot flood the channel
 	keepFor     = 30 * 24 * time.Hour
 	maxTitle    = 100
+	posterWait  = 10 * time.Second
+	maxPoster   = 5 << 20
 	colorNew    = 0x57F287
 	siteItemURL = "https://notcinema.com/item/"
 )
@@ -116,6 +118,9 @@ func (f *Feature) Check(ctx context.Context) {
 		return // posting without memory could repeat everything
 	}
 	first := st.Seen == nil
+	if first && len(items) == 0 {
+		return // nothing to learn yet; the first real answer is the silent one
+	}
 	if !first && len(items) == 0 && len(st.Seen) > 0 {
 		return // an empty answer over a known library is a hiccup
 	}
@@ -130,10 +135,11 @@ func (f *Feature) Check(ctx context.Context) {
 		if k == "" {
 			continue
 		}
-		if _, ok := st.Seen[k]; ok {
+		_, known := st.Seen[k]
+		st.Seen[k] = now // still listed: keep it from aging out
+		if known {
 			continue
 		}
-		st.Seen[k] = now
 		fresh = append(fresh, it)
 	}
 	for k, t := range st.Seen {
@@ -160,7 +166,15 @@ func (f *Feature) Check(ctx context.Context) {
 			continue
 		}
 		posted++
-		if _, err := f.d.DC.Send(ctx, f.d.Cfg.AnnounceChannel, m); err != nil {
+		_, err := f.d.DC.Send(ctx, f.d.Cfg.AnnounceChannel, m)
+		if err != nil && len(m.Files) > 0 && ctx.Err() == nil {
+			// The poster may be what Discord refused: once more without it.
+			f.d.Log.Debug("announce: post with poster failed", "err", err)
+			m.Files = nil
+			m.Embeds[0].Image = ""
+			_, err = f.d.DC.Send(ctx, f.d.Cfg.AnnounceChannel, m)
+		}
+		if err != nil {
 			f.d.Log.Warn("announce: post", "err", err)
 			if f.d.Staff != nil && ctx.Err() == nil {
 				f.d.Staff.Problem(ctx, "Discord", err)
@@ -184,10 +198,12 @@ func (f *Feature) message(ctx context.Context, it core.NewItem) (core.Message, b
 	e := core.Embed{Title: title, Color: colorNew, Time: f.d.Now()}
 	m := core.Message{}
 	if it.PosterURL != "" {
-		data, ct, err := f.d.Silo.Image(ctx, f.d.Bot, it.PosterURL)
+		pc, cancel := context.WithTimeout(ctx, posterWait)
+		data, ct, err := f.d.Silo.Image(pc, f.d.Bot, it.PosterURL)
+		cancel()
 		if err != nil {
 			f.d.Log.Debug("announce: poster", "err", err)
-		} else if len(data) > 0 {
+		} else if len(data) > 0 && len(data) <= maxPoster && strings.HasPrefix(ct, "image/") {
 			fname := "poster.jpg"
 			switch {
 			case strings.HasPrefix(ct, "image/png"):

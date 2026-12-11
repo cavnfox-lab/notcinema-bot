@@ -21,6 +21,9 @@ type fakeSilo struct {
 	days   int
 	limit  int
 	viewer core.Viewer
+	img    []byte
+	ct     string
+	hasDL  bool
 }
 
 func (s *fakeSilo) RecentlyAdded(_ context.Context, v core.Viewer, days, limit int) ([]core.NewItem, error) {
@@ -32,8 +35,29 @@ func (s *fakeSilo) RecentlyAdded(_ context.Context, v core.Viewer, days, limit i
 	}
 	return append([]core.NewItem(nil), s.items...), nil
 }
-func (s *fakeSilo) Image(context.Context, core.Viewer, string) ([]byte, string, error) {
+func (s *fakeSilo) Image(ctx context.Context, _ core.Viewer, _ string) ([]byte, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, s.hasDL = ctx.Deadline()
+	if s.img != nil {
+		return s.img, s.ct, nil
+	}
 	return []byte("png"), "image/png", nil
+}
+
+// fileFailDC fails any Send that carries a file.
+type fileFailDC struct {
+	*coretest.FakeDiscord
+	fileSends, sends int
+}
+
+func (d *fileFailDC) Send(ctx context.Context, ch string, m core.Message) (string, error) {
+	d.sends++
+	if len(m.Files) > 0 {
+		d.fileSends++
+		return "", errors.New("file refused")
+	}
+	return d.FakeDiscord.Send(ctx, ch, m)
 }
 func (s *fakeSilo) set(items ...core.NewItem) { s.mu.Lock(); s.items = items; s.mu.Unlock() }
 
@@ -117,6 +141,14 @@ func TestAnnounce_NewMovie(t *testing.T) {
 	if len(m.Files) != 1 || m.Embeds[0].Image != "attachment://poster.png" {
 		t.Fatalf("poster %+v", m.Embeds[0])
 	}
+	if !e.silo.hasDL {
+		t.Fatal("poster fetch has no timeout")
+	}
+	var st doc
+	_ = e.d.Store.Load(storeDoc, &st)
+	if _, ok := st.Seen["m2"]; !ok {
+		t.Fatalf("cleaned-out m2 not recorded: %v", st.Seen)
+	}
 }
 
 func TestAnnounce_NewShowOnce(t *testing.T) {
@@ -154,12 +186,93 @@ func TestAnnounce_EmptyAnswerIsHiccup(t *testing.T) {
 	f := New(e.d)
 	e.silo.set(movie("m1", "One"))
 	f.Check(context.Background())
+	saves := len(e.fk.Store.CallsTo("Save"))
 	e.silo.set()
 	f.Check(context.Background())
+	if n := len(e.fk.Store.CallsTo("Save")); n != saves {
+		t.Fatalf("saved on an empty answer: %d -> %d", saves, n)
+	}
 	e.silo.set(movie("m1", "One"))
 	f.Check(context.Background())
 	if len(e.sends()) != 0 {
 		t.Fatal("repost after empty answer")
+	}
+}
+
+func TestAnnounce_EmptyFirstAnswerStaysFirstRun(t *testing.T) {
+	e := setup(t)
+	f := New(e.d)
+	f.Check(context.Background())
+	if n := len(e.fk.Store.CallsTo("Save")); n != 0 {
+		t.Fatalf("saved on an empty first answer: %d", n)
+	}
+	e.silo.set(movie("m1", "One"), movie("m2", "Two"))
+	f.Check(context.Background())
+	if len(e.sends()) != 0 {
+		t.Fatal("old items posted after an empty first answer")
+	}
+}
+
+func TestAnnounce_OversizedPosterSkipped(t *testing.T) {
+	e := setup(t)
+	f := New(e.d)
+	e.silo.set(movie("m1", "One"))
+	f.Check(context.Background())
+	e.silo.img, e.silo.ct = make([]byte, 5<<20+1), "image/png"
+	e.silo.set(movie("m1", "One"), movie("m2", "Two"))
+	f.Check(context.Background())
+	got := e.sends()
+	if len(got) != 1 || len(got[0].Files) != 0 || got[0].Embeds[0].Image != "" {
+		t.Fatalf("posts %+v", got)
+	}
+}
+
+func TestAnnounce_NonImagePosterSkipped(t *testing.T) {
+	e := setup(t)
+	f := New(e.d)
+	e.silo.set(movie("m1", "One"))
+	f.Check(context.Background())
+	e.silo.img, e.silo.ct = []byte("<html>"), "text/html"
+	e.silo.set(movie("m1", "One"), movie("m2", "Two"))
+	f.Check(context.Background())
+	got := e.sends()
+	if len(got) != 1 || len(got[0].Files) != 0 || got[0].Embeds[0].Image != "" {
+		t.Fatalf("posts %+v", got)
+	}
+}
+
+func TestAnnounce_SendWithFileFailsRetriesWithout(t *testing.T) {
+	e := setup(t)
+	dc := &fileFailDC{FakeDiscord: e.fk.DC}
+	e.d.DC = dc
+	f := New(e.d)
+	e.silo.set(movie("m1", "One"))
+	f.Check(context.Background())
+	e.silo.set(movie("m1", "One"), movie("m2", "Two"))
+	f.Check(context.Background())
+	got := e.sends()
+	if dc.fileSends != 1 || len(got) != 1 || len(got[0].Files) != 0 || got[0].Embeds[0].Image != "" {
+		t.Fatalf("fileSends %d posts %+v", dc.fileSends, got)
+	}
+	if e.staff.n != 0 {
+		t.Fatalf("staff told %d times", e.staff.n)
+	}
+}
+
+func TestAnnounce_StillListedShowNotReannounced(t *testing.T) {
+	e := setup(t)
+	f := New(e.d)
+	e.silo.set(ep("e1", "s1", "Show", e.now))
+	f.Check(context.Background())
+	for day := 10; day <= 40; day += 10 {
+		e.now = coretest.Now.Add(time.Duration(day) * 24 * time.Hour)
+		e.silo.set(ep("e2", "s1", "Show", e.now))
+		f.Check(context.Background())
+	}
+	e.silo.set(ep("e3", "s1", "Show", e.now))
+	f.Check(context.Background())
+	if n := len(e.sends()); n != 0 {
+		t.Fatalf("show announced again: %d", n)
 	}
 }
 
@@ -229,7 +342,9 @@ func TestAnnounce_DiscordFailureNotRetried(t *testing.T) {
 	e.silo.set(movie("m1", "One"))
 	f.Check(context.Background())
 	e.fk.DC.SetErr("Send", errors.New("boom"))
-	e.silo.set(movie("m1", "One"), movie("m2", "Two"))
+	m2 := movie("m2", "Two")
+	m2.PosterURL = "" // a poster would earn one retry without it
+	e.silo.set(movie("m1", "One"), m2)
 	f.Check(context.Background())
 	e.fk.DC.SetErr("Send", nil)
 	f.Check(context.Background())
