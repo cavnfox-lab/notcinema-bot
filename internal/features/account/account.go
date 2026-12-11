@@ -44,7 +44,13 @@ func (f *Feature) fail(ctx context.Context, in *core.Interaction, err error) err
 	return f.reply(ctx, in, m)
 }
 
+// Resolve can mean a people refresh, Silo reads and a key mint, so every
+// handler acknowledges first (Respond after Defer fills in the reply, Update
+// after DeferUpdate edits the pressed message).
 func (f *Feature) link(ctx context.Context, in *core.Interaction) error {
+	if err := f.d.DC.Defer(ctx, in, true); err != nil {
+		return err
+	}
 	p, _, err := f.d.People.Resolve(ctx, in.UserID)
 	if err != nil {
 		return f.fail(ctx, in, err)
@@ -56,6 +62,9 @@ func (f *Feature) alerts(ctx context.Context, in *core.Interaction) error {
 	state := in.Options["state"]
 	if state != "on" && state != "off" {
 		return f.reply(ctx, in, core.Message{Content: "Choose on or off."})
+	}
+	if err := f.d.DC.Defer(ctx, in, true); err != nil {
+		return err
 	}
 	if _, _, err := f.d.People.Resolve(ctx, in.UserID); err != nil {
 		return f.fail(ctx, in, err)
@@ -77,6 +86,9 @@ func (f *Feature) privacy(ctx context.Context, in *core.Interaction) error {
 func (f *Feature) HandleComponent(ctx context.Context, in *core.Interaction) error {
 	if in.CustomID != forgetID {
 		return fmt.Errorf("account: unknown component %q", in.CustomID)
+	}
+	if err := f.d.DC.DeferUpdate(ctx, in); err != nil {
+		return err
 	}
 	err := f.d.People.Forget(ctx, in.UserID)
 	if err == nil {

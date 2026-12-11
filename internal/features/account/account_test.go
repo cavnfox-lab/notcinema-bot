@@ -15,13 +15,16 @@ type fakePeople struct {
 	err       error
 	forgotten []string
 	forgetErr error
+	check     func()
 }
 
 func (f *fakePeople) Resolve(context.Context, string) (core.Person, core.Viewer, error) {
+	f.check()
 	return f.person, core.Viewer{}, f.err
 }
 func (f *fakePeople) ByUser(string) (core.Person, bool) { return core.Person{}, false }
 func (f *fakePeople) Forget(_ context.Context, id string) error {
+	f.check()
 	f.forgotten = append(f.forgotten, id)
 	return f.forgetErr
 }
@@ -30,14 +33,17 @@ type fakePrefs struct {
 	off     map[string]bool
 	removed []string
 	rmErr   error
+	check   func()
 }
 
 func (f *fakePrefs) AlertsOff(id string) bool { return f.off[id] }
 func (f *fakePrefs) SetAlerts(id string, on bool) error {
+	f.check()
 	f.off[id] = !on
 	return nil
 }
 func (f *fakePrefs) Remove(id string) error {
+	f.check()
 	delete(f.off, id)
 	f.removed = append(f.removed, id)
 	return f.rmErr
@@ -47,6 +53,15 @@ func setup(t *testing.T) (*Feature, *coretest.Fakes, *fakePeople, *fakePrefs) {
 	d, f := coretest.NewDeps(t)
 	pp := &fakePeople{person: core.Person{Name: "Ana"}}
 	pr := &fakePrefs{off: map[string]bool{}}
+	// Resolve, Forget and the prefs writes can be slow (a people refresh,
+	// Silo calls, a key mint): the interaction must be acknowledged first or
+	// Discord's 3 s deadline passes.
+	acked := func() {
+		if len(f.DC.CallsTo("Defer"))+len(f.DC.CallsTo("DeferUpdate")) == 0 {
+			t.Error("People or Prefs called before Defer/DeferUpdate")
+		}
+	}
+	pp.check, pr.check = acked, acked
 	d.People, d.Prefs = pp, pr
 	feat := New(d)
 	if err := f.DC.Open(context.Background(), feat.Commands(), func(ctx context.Context, in *core.Interaction) error {
@@ -200,3 +215,23 @@ type fakeStaff struct{}
 
 func (*fakeStaff) Post(context.Context, string)           {}
 func (*fakeStaff) Problem(context.Context, string, error) {}
+
+func TestDefer_BeforeWork(t *testing.T) {
+	_, f, _, _ := setup(t)
+	ctx := context.Background()
+	_ = f.DC.Invoke(ctx, &core.Interaction{Command: "link", UserID: "1"})
+	_ = f.DC.Invoke(ctx, &core.Interaction{Command: "alerts", UserID: "1", Options: map[string]string{"state": "off"}})
+	defers := f.DC.CallsTo("Defer")
+	if len(defers) != 2 {
+		t.Fatalf("Defer calls %d", len(defers))
+	}
+	for _, c := range defers {
+		if !c.Args[1].(bool) {
+			t.Fatal("defer must be ephemeral like the reply")
+		}
+	}
+	_ = f.DC.Press(ctx, &core.Interaction{UserID: "1", CustomID: "account:forget"})
+	if n := len(f.DC.CallsTo("DeferUpdate")); n != 1 {
+		t.Fatalf("DeferUpdate calls %d", n)
+	}
+}
