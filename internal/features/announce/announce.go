@@ -20,7 +20,7 @@ const (
 	storeDoc    = "announced"
 	checkEvery  = 5 * time.Minute
 	recentDays  = 2
-	recentLimit = 50 // Silo's maximum
+	recentLimit = 50 // a page of the catalog browse (Silo allows 200)
 	maxPosts    = 10 // per check, so a bulk import cannot flood the channel
 	keepFor     = 30 * 24 * time.Hour
 	maxTitle    = 100

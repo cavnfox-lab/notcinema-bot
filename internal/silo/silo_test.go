@@ -259,23 +259,59 @@ func TestMyRequests_ClampsLimit(t *testing.T) {
 	}
 }
 
-func TestRecentlyAdded_MapsEpisodes(t *testing.T) {
+// RecentlyAdded reads the catalog browse, a route Silo's catalog:read scope
+// admits (/recommendations/recently-added is refused for scoped keys).
+func TestRecentlyAdded_CatalogBrowse(t *testing.T) {
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if q.Get("days") != "7" || q.Get("limit") != "20" {
-			t.Errorf("query %v", q)
+		if r.Method != "GET" || r.URL.Path != "/api/v2/catalog" || q.Get("type") != "video" || q.Get("sort") != "-added_at" || q.Get("limit") != "20" {
+			t.Errorf("request %s %s", r.Method, r.URL)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+userKey || r.Header.Get("X-Profile-Id") != "p1" {
+			t.Errorf("bad auth headers")
 		}
 		reply(t, w, "recent.json")
 	})
+	c.now = func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) }
 	got, err := c.RecentlyAdded(context.Background(), viewer, 7, 20)
-	if err != nil || len(got) != 2 {
-		t.Fatalf("%v %v", got, err)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("%+v %v", got, err)
 	}
-	if got[0].Kind != core.KindMovie || got[0].PosterURL != "/img/m1.jpg" {
-		t.Fatalf("movie %+v", got[0])
+	if m := got[0]; m.Kind != core.KindMovie || m.ContentID != "movie:the-matrix-1999" || m.Name != "The Matrix" || !strings.Contains(m.PosterURL, "sig=abc") || m.AddedAt.IsZero() {
+		t.Fatalf("movie %+v", m)
 	}
-	if e := got[1]; e.Kind != core.KindShow || e.PosterURL != "/img/abc.jpg" || e.SeriesID != "abc" || e.Name != "Breaking Bad" {
-		t.Fatalf("episode %+v", e)
+	if s := got[1]; s.Kind != core.KindShow || s.ContentID != "series:breaking-bad-2008" || s.Name != "Breaking Bad" {
+		t.Fatalf("series %+v", s)
+	}
+	// A season row is named by its show and points at it: never "Season N".
+	if s := got[2]; s.Kind != core.KindShow || s.SeriesID != "series:breaking-bad-2008" || s.Name != "Breaking Bad" {
+		t.Fatalf("season %+v", s)
+	}
+}
+
+func TestRecentlyAdded_LimitBounds(t *testing.T) {
+	var got []string
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.URL.Query().Get("limit"))
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	})
+	for _, l := range []int{500, 50, 0} {
+		if _, err := c.RecentlyAdded(context.Background(), viewer, 2, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(got, ",") != "200,50,1" {
+		t.Fatalf("limits %v", got)
+	}
+}
+
+func TestWireItem_EpisodeUsesShow(t *testing.T) {
+	it, ok := wireItem{ContentID: "e1", Type: "episode", Title: "Pilot", SeriesID: "s1", SeriesTitle: "Breaking Bad", PosterURL: "/still", SeriesPosterURL: "/show", AddedAt: time.Now()}.toCore()
+	if !ok || it.Name != "Breaking Bad" || it.SeriesID != "s1" || it.PosterURL != "/show" {
+		t.Fatalf("%+v %v", it, ok)
+	}
+	if _, ok := (wireItem{ContentID: "e2", Type: "episode", Title: "Pilot", AddedAt: time.Now()}).toCore(); ok {
+		t.Fatal("an episode without its show must be skipped")
 	}
 }
 
@@ -447,6 +483,26 @@ func TestImage(t *testing.T) {
 	}
 	if _, _, err := c.Image(context.Background(), viewer, "https://elsewhere.example/x.jpg"); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("foreign host: %v", err)
+	}
+}
+
+// Silo's poster URLs are presigned (exp and sig in the query) and served by a
+// public route no scope lists: they are fetched with no key or profile.
+func TestImage_SignedURLSendsNoKey(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/artwork/posters/m1.webp" || r.URL.Query().Get("sig") != "abc" {
+			t.Errorf("url %s", r.URL)
+		}
+		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Profile-Id") != "" {
+			w.WriteHeader(403)
+			return
+		}
+		w.Header().Set("Content-Type", "image/webp")
+		_, _ = w.Write([]byte("webp"))
+	})
+	b, ct, err := c.Image(context.Background(), viewer, "/api/v2/artwork/posters%2Fm1.webp?exp=1765400000&sig=abc")
+	if err != nil || string(b) != "webp" || ct != "image/webp" {
+		t.Fatalf("%q %q %v", b, ct, err)
 	}
 }
 

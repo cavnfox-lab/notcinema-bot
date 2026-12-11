@@ -25,6 +25,8 @@ const (
 	issuer    = "https://account.notcinema.com/application/o/silo/"
 	botLabel  = "NotCinema Discord bot"
 	maxAllReq = 500
+	// maxCatalogPage is the largest page GET /api/v2/catalog answers.
+	maxCatalogPage = 200
 )
 
 // Client talks to one Silo server.
@@ -32,6 +34,7 @@ type Client struct {
 	base     *url.URL
 	adminKey string
 	hc       *http.Client
+	now      func() time.Time
 }
 
 // New returns a client for the Silo at baseURL. A nil hc gets a 15 s timeout;
@@ -48,7 +51,7 @@ func New(baseURL, adminKey string, hc *http.Client) *Client {
 	if u == nil {
 		u = &url.URL{}
 	}
-	return &Client{base: u, adminKey: adminKey, hc: &c}
+	return &Client{base: u, adminKey: adminKey, hc: &c, now: time.Now}
 }
 
 type retryErr struct {
@@ -242,15 +245,28 @@ func requestsOf(in []wireRequest) []core.Request {
 	return out
 }
 
-// RecentlyAdded lists what reached the library in the last days.
+// RecentlyAdded lists the movies and shows added to the library in the last
+// days, newest first, at most limit (Silo caps a page at 200). It reads the
+// catalog browse, GET /api/v2/catalog, which a key scoped catalog:read may
+// call; /recommendations/recently-added is refused for every scoped key and
+// also hides what the bot's own profile has watched. A show's date is when it
+// first reached the library (the catalog's added_at), so a show is new once.
 func (c *Client) RecentlyAdded(ctx context.Context, v core.Viewer, days, limit int) ([]core.NewItem, error) {
 	var w wireItems
-	q := url.Values{"days": {strconv.Itoa(days)}, "limit": {strconv.Itoa(limit)}}
-	if err := c.get(ctx, "recently added", "/api/v2/recommendations/recently-added", q, v, &w); err != nil {
+	q := url.Values{
+		"type": {"video"}, "sort": {"-added_at"}, "skip_total": {"true"},
+		"limit": {strconv.Itoa(min(max(limit, 1), maxCatalogPage))},
+	}
+	if err := c.get(ctx, "recently added", "/api/v2/catalog", q, v, &w); err != nil {
 		return nil, err
 	}
+	cutoff := c.now().Add(-time.Duration(max(days, 0)) * 24 * time.Hour)
 	out := make([]core.NewItem, 0, len(w.Items))
 	for _, it := range w.Items {
+		// No date means the window cannot be applied: leave it out.
+		if it.AddedAt.IsZero() || (days > 0 && it.AddedAt.Before(cutoff)) {
+			continue
+		}
 		if item, ok := it.toCore(); ok {
 			out = append(out, item)
 		}
@@ -258,8 +274,9 @@ func (c *Client) RecentlyAdded(ctx context.Context, v core.Viewer, days, limit i
 	return out, nil
 }
 
-// Image fetches a poster. Only Silo's own host gets the key; the answer is
-// capped at 8 MiB (core.ErrTooLarge beyond that).
+// Image fetches a poster. Only Silo's own host is fetched from, and only an
+// unsigned URL gets the key; the answer is capped at 8 MiB (core.ErrTooLarge
+// beyond that).
 func (c *Client) Image(ctx context.Context, v core.Viewer, raw string) ([]byte, string, error) {
 	ref, err := url.Parse(raw)
 	if err != nil {
@@ -273,9 +290,13 @@ func (c *Client) Image(ctx context.Context, v core.Viewer, raw string) ([]byte, 
 	if err != nil {
 		return nil, "", fmt.Errorf("silo image: %w", core.ErrUnavailable)
 	}
-	req.Header.Set("Authorization", "Bearer "+v.Key)
-	if v.ProfileID != "" {
-		req.Header.Set("X-Profile-Id", v.ProfileID)
+	// Silo's poster URLs are presigned (exp and sig) and served by a public
+	// route that no key scope lists: send them no credentials at all.
+	if u.Query().Get("sig") == "" {
+		req.Header.Set("Authorization", "Bearer "+v.Key)
+		if v.ProfileID != "" {
+			req.Header.Set("X-Profile-Id", v.ProfileID)
+		}
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {

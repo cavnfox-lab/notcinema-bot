@@ -186,7 +186,10 @@ func (w wireRequest) toCore() core.Request {
 	}
 }
 
-// toCore maps a catalog row; ok is false for types the bot does not show.
+// toCore maps a catalog card; ok is false for types the bot does not show.
+// A season or episode card stands for its show: it takes the show's id, name
+// and poster, and is left out when the card does not name its show, so a line
+// never reads "Season 2" or an episode title (ruling R23).
 func (w wireItem) toCore() (core.NewItem, bool) {
 	it := core.NewItem{
 		ContentID: core.ContentID(w.ContentID), SeriesID: core.ContentID(w.SeriesID),
@@ -195,18 +198,19 @@ func (w wireItem) toCore() (core.NewItem, bool) {
 	switch w.Type {
 	case "movie":
 		it.Kind = core.KindMovie
-	case "series", "season", "episode":
+	case "series":
 		it.Kind = core.KindShow
-	default:
-		return core.NewItem{}, false
-	}
-	if w.Type == "episode" {
+	case "season", "episode":
+		if w.SeriesID == "" || strings.TrimSpace(w.SeriesTitle) == "" {
+			return core.NewItem{}, false
+		}
+		it.Kind = core.KindShow
+		it.Name = w.SeriesTitle
 		if w.SeriesPosterURL != "" {
 			it.PosterURL = w.SeriesPosterURL
 		}
-		if w.SeriesTitle != "" {
-			it.Name = w.SeriesTitle
-		}
+	default:
+		return core.NewItem{}, false
 	}
 	return it, true
 }

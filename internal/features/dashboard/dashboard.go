@@ -25,7 +25,7 @@ import (
 const (
 	storeDoc     = "tiles"
 	recentDays   = 30
-	recentLimit  = 50 // Silo's maximum
+	recentLimit  = 50 // a page of the catalog browse (Silo allows 200)
 	upcomingDays = 14
 	refreshEvery = 15 * time.Minute
 	colorTile    = 0x5865F2
