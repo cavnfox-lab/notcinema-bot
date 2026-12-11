@@ -78,6 +78,74 @@ func TestFakeDiscord(t *testing.T) {
 	}
 }
 
+func TestFakeIdentity(t *testing.T) {
+	ctx := context.Background()
+	f := NewFakeIdentity()
+	f.Link("d1", "u1")
+	f.Link("d2", "u2")
+	f.Unlink("d2")
+	got, err := f.DiscordLinks(ctx)
+	if err != nil || len(got) != 1 || got["d1"] != "u1" {
+		t.Fatalf("links = %v, %v", got, err)
+	}
+	got["d9"] = "x" // a copy
+	if again, _ := f.DiscordLinks(ctx); len(again) != 1 {
+		t.Fatalf("links leaked: %v", again)
+	}
+	f.SetErr("DiscordLinks", core.ErrUnavailable)
+	if _, err := f.DiscordLinks(ctx); !errors.Is(err, core.ErrUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFakeSiloAdmin(t *testing.T) {
+	ctx := context.Background()
+	f := NewFakeSiloAdmin()
+	f.SetAccount(core.Account{SiloUserID: "u1", Username: "a"})
+	f.SetAccount(core.Account{SiloUserID: "u1", Username: "b"})
+	f.SetAccount(core.Account{SiloUserID: "u2"})
+	f.RemoveAccount("u2")
+	accs, err := f.Accounts(ctx)
+	if err != nil || len(accs) != 1 || accs[0].Username != "b" {
+		t.Fatalf("accounts = %v, %v", accs, err)
+	}
+	f.AddKey(core.BotKey{ID: "own", UserID: "u1", Label: "Phone"})
+	k, secret, err := f.CreateRequestsKey(ctx, "u1")
+	if err != nil || k.ID != "key-1" || k.Label != FakeBotLabel || secret != FakeSecret("key-1") {
+		t.Fatalf("create = %+v %q %v", k, secret, err)
+	}
+	if ks, _ := f.KeysOf(ctx, "u1"); len(ks) != 2 {
+		t.Fatalf("keys = %v", ks)
+	}
+	f.Relabel("key-1", "Renamed")
+	if ks := f.Keys("u1"); ks[1].Label != "Renamed" {
+		t.Fatalf("relabel = %v", ks)
+	}
+	if err := f.DeleteKey(ctx, "key-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.DeleteKey(ctx, "key-1"); err != nil {
+		t.Fatalf("second delete = %v", err)
+	}
+	if ks := f.Keys(""); len(ks) != 1 || ks[0].ID != "own" {
+		t.Fatalf("after delete = %v", ks)
+	}
+	f.SetRequests([]core.Request{{ID: "r1"}})
+	if rs, err := f.AllRequests(ctx); err != nil || len(rs) != 1 {
+		t.Fatalf("requests = %v, %v", rs, err)
+	}
+	f.SetErr("CreateRequestsKey", core.ErrUnavailable)
+	if _, _, err := f.CreateRequestsKey(ctx, "u1"); !errors.Is(err, core.ErrUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(f.Keys("u1")); n != 1 {
+		t.Fatalf("failed create made a key: %d", n)
+	}
+	if c := f.CallsTo("DeleteKey"); len(c) != 2 || c[0].Args[0] != "key-1" {
+		t.Fatalf("calls = %v", c)
+	}
+}
+
 func TestNewDepsAndConcurrency(t *testing.T) {
 	deps, f := NewDeps(t)
 	if !deps.Now().Equal(Now) || deps.Log == nil || deps.DC == nil {

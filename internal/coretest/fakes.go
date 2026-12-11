@@ -23,6 +23,9 @@ var (
 
 	_ core.Events  = (*FakeEvents)(nil)
 	_ core.Discord = (*FakeDiscord)(nil)
+
+	_ core.Identity  = (*FakeIdentity)(nil)
+	_ core.SiloAdmin = (*FakeSiloAdmin)(nil)
 )
 
 // Call is one recorded method call with its arguments (ctx left out).
@@ -352,6 +355,194 @@ func (d *FakeDiscord) FollowUp(ctx context.Context, in *core.Interaction, m core
 
 func (d *FakeDiscord) Update(ctx context.Context, in *core.Interaction, m core.Message) error {
 	return d.call("Update", in, m)
+}
+
+// ---- Identity ----
+
+// FakeIdentity is a core.Identity whose Discord links the test sets.
+// Methods recorded: "DiscordLinks".
+type FakeIdentity struct {
+	Recorder
+	links map[string]string
+}
+
+func NewFakeIdentity() *FakeIdentity { return &FakeIdentity{links: make(map[string]string)} }
+
+// Link connects a Discord id to an authentik user uuid.
+func (f *FakeIdentity) Link(discordID, uuid string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.links[discordID] = uuid
+}
+
+// Unlink removes the Discord connection of discordID.
+func (f *FakeIdentity) Unlink(discordID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.links, discordID)
+}
+
+// DiscordLinks returns a copy of the links.
+func (f *FakeIdentity) DiscordLinks(ctx context.Context) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.record("DiscordLinks"); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(f.links))
+	for k, v := range f.links {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// ---- SiloAdmin ----
+
+// FakeSiloAdmin is a core.SiloAdmin holding accounts, requests and API keys
+// in memory. CreateRequestsKey makes keys "key-1", "key-2", ... labelled
+// FakeBotLabel, with the secret FakeSecret(id). DeleteKey of a missing key
+// is not an error (the adapter treats 404 as done). Methods recorded:
+// "Accounts", "AllRequests", "CreateRequestsKey" (userID), "KeysOf"
+// (userID), "DeleteKey" (id).
+type FakeSiloAdmin struct {
+	Recorder
+	accounts []core.Account
+	requests []core.Request
+	keys     []core.BotKey
+	next     int
+}
+
+// FakeBotLabel is the label the real adapter gives the keys it makes.
+const FakeBotLabel = "NotCinema Discord bot"
+
+// FakeSecret is the secret FakeSiloAdmin hands out for key id.
+func FakeSecret(id string) string { return "fake-secret-for-" + id }
+
+func NewFakeSiloAdmin() *FakeSiloAdmin { return &FakeSiloAdmin{} }
+
+// SetAccount adds a, or replaces the account with the same SiloUserID.
+func (f *FakeSiloAdmin) SetAccount(a core.Account) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.accounts {
+		if f.accounts[i].SiloUserID == a.SiloUserID {
+			f.accounts[i] = a
+			return
+		}
+	}
+	f.accounts = append(f.accounts, a)
+}
+
+// RemoveAccount drops the account with this id (its keys stay).
+func (f *FakeSiloAdmin) RemoveAccount(userID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []core.Account
+	for _, a := range f.accounts {
+		if a.SiloUserID != userID {
+			out = append(out, a)
+		}
+	}
+	f.accounts = out
+}
+
+// SetRequests replaces the requests AllRequests returns.
+func (f *FakeSiloAdmin) SetRequests(rs []core.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append([]core.Request(nil), rs...)
+}
+
+// AddKey adds a key made some other way (a person's own key, or one a
+// crashed bot left behind).
+func (f *FakeSiloAdmin) AddKey(k core.BotKey) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = append(f.keys, k)
+}
+
+// Relabel changes the label of key id.
+func (f *FakeSiloAdmin) Relabel(id, label string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.keys {
+		if f.keys[i].ID == id {
+			f.keys[i].Label = label
+		}
+	}
+}
+
+// Keys returns the live keys of userID (every key when userID is empty).
+func (f *FakeSiloAdmin) Keys(userID string) []core.BotKey {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.keysOf(userID)
+}
+
+// keysOf must be called with f.mu held.
+func (f *FakeSiloAdmin) keysOf(userID string) []core.BotKey {
+	var out []core.BotKey
+	for _, k := range f.keys {
+		if userID == "" || k.UserID == userID {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func (f *FakeSiloAdmin) Accounts(ctx context.Context) ([]core.Account, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.record("Accounts"); err != nil {
+		return nil, err
+	}
+	return append([]core.Account(nil), f.accounts...), nil
+}
+
+func (f *FakeSiloAdmin) AllRequests(ctx context.Context) ([]core.Request, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.record("AllRequests"); err != nil {
+		return nil, err
+	}
+	return append([]core.Request(nil), f.requests...), nil
+}
+
+func (f *FakeSiloAdmin) CreateRequestsKey(ctx context.Context, userID string) (core.BotKey, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.record("CreateRequestsKey", userID); err != nil {
+		return core.BotKey{}, "", err
+	}
+	f.next++
+	k := core.BotKey{ID: "key-" + strconv.Itoa(f.next), UserID: userID, Label: FakeBotLabel}
+	f.keys = append(f.keys, k)
+	return k, FakeSecret(k.ID), nil
+}
+
+func (f *FakeSiloAdmin) KeysOf(ctx context.Context, userID string) ([]core.BotKey, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.record("KeysOf", userID); err != nil {
+		return nil, err
+	}
+	return f.keysOf(userID), nil
+}
+
+func (f *FakeSiloAdmin) DeleteKey(ctx context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.record("DeleteKey", id); err != nil {
+		return err
+	}
+	var out []core.BotKey
+	for _, k := range f.keys {
+		if k.ID != id {
+			out = append(out, k)
+		}
+	}
+	f.keys = out
+	return nil
 }
 
 // ---- Deps ----
