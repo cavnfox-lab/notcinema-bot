@@ -3,6 +3,7 @@
 package prefs
 
 import (
+	"log/slog"
 	"maps"
 	"sync"
 
@@ -29,7 +30,10 @@ type Prefs struct {
 func New(st core.Store) *Prefs {
 	p := &Prefs{st: st}
 	var d doc
-	if err := st.Load(file, &d); err == nil {
+	if err := st.Load(file, &d); err != nil {
+		// Start empty, which turns DMs on for everyone; say so.
+		slog.Warn("prefs: could not read prefs.json, starting empty", "err", err)
+	} else {
 		p.d = d
 	}
 	if p.d.AlertsOff == nil {

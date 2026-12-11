@@ -2,6 +2,7 @@ package account
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ type fakePeople struct {
 	person    core.Person
 	err       error
 	forgotten []string
+	forgetErr error
 }
 
 func (f *fakePeople) Resolve(context.Context, string) (core.Person, core.Viewer, error) {
@@ -21,12 +23,13 @@ func (f *fakePeople) Resolve(context.Context, string) (core.Person, core.Viewer,
 func (f *fakePeople) ByUser(string) (core.Person, bool) { return core.Person{}, false }
 func (f *fakePeople) Forget(_ context.Context, id string) error {
 	f.forgotten = append(f.forgotten, id)
-	return nil
+	return f.forgetErr
 }
 
 type fakePrefs struct {
 	off     map[string]bool
 	removed []string
+	rmErr   error
 }
 
 func (f *fakePrefs) AlertsOff(id string) bool { return f.off[id] }
@@ -37,7 +40,7 @@ func (f *fakePrefs) SetAlerts(id string, on bool) error {
 func (f *fakePrefs) Remove(id string) error {
 	delete(f.off, id)
 	f.removed = append(f.removed, id)
-	return nil
+	return f.rmErr
 }
 
 func setup(t *testing.T) (*Feature, *coretest.Fakes, *fakePeople, *fakePrefs) {
@@ -150,10 +153,50 @@ func TestPrivacy_ForgetRemovesAll(t *testing.T) {
 	}
 }
 
-func TestPrivacy_ForgetFailure(t *testing.T) {
+func TestComponent_UnknownID(t *testing.T) {
 	_, f, _, _ := setup(t)
-	// Unknown custom id is an error, not a silent success.
 	if err := f.DC.Press(context.Background(), &core.Interaction{CustomID: "account:nope", UserID: "1"}); err == nil {
 		t.Fatal("want error")
 	}
 }
+
+func lastUpdate(t *testing.T, f *coretest.Fakes) core.Message {
+	t.Helper()
+	u := f.DC.CallsTo("Update")
+	if len(u) != 1 {
+		t.Fatalf("updates %d", len(u))
+	}
+	return u[0].Args[1].(core.Message)
+}
+
+func TestPrivacy_ForgetFailure(t *testing.T) {
+	feat, f, pp, pr := setup(t)
+	feat.d.Staff = &fakeStaff{}
+	pp.forgetErr = errors.New("boom")
+	if err := f.DC.Press(context.Background(), &core.Interaction{CustomID: "account:forget", UserID: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if m := lastUpdate(t, f); m.Content != core.GenericFailure {
+		t.Fatalf("got %q", m.Content)
+	}
+	if len(pr.removed) != 0 {
+		t.Fatal("Prefs.Remove called after Forget failed")
+	}
+}
+
+func TestPrivacy_RemoveFailure(t *testing.T) {
+	feat, f, _, pr := setup(t)
+	feat.d.Staff = &fakeStaff{}
+	pr.rmErr = errors.New("boom")
+	if err := f.DC.Press(context.Background(), &core.Interaction{CustomID: "account:forget", UserID: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if m := lastUpdate(t, f); m.Content != core.GenericFailure {
+		t.Fatalf("got %q", m.Content)
+	}
+}
+
+type fakeStaff struct{}
+
+func (*fakeStaff) Post(context.Context, string)           {}
+func (*fakeStaff) Problem(context.Context, string, error) {}
