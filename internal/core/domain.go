@@ -160,6 +160,7 @@ type Config struct {
 	BotToken, GuildID                               string
 	DashboardChannel, AnnounceChannel, StaffChannel string
 	SiloURL, SiloAdminKey, SiloBotKey               string
+	SiloBotProfileID                                string // not a secret
 	AuthentikURL, AuthentikToken                    string
 	HolyArrsURL, HolyArrsKey                        string
 	DataDir                                         string

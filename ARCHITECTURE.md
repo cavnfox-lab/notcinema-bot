@@ -34,14 +34,14 @@ Rules:
 
 ## Runtime
 
-`main` -> config -> store -> Discord gateway -> Silo, authentik and HolyArrs clients -> staff, people and watch -> features -> `app.Run`. `people.Run` and `watch.Run` run in their own goroutines on the same context; on SIGINT or SIGTERM main waits up to 10 s for them. The runner opens Discord
+`main` -> config -> store -> Discord gateway -> Silo, authentik and HolyArrs clients -> staff, people and watch -> features -> `app.Run`. Features are built first (so `notify` is subscribed before anything publishes). `people.Run` and `watch.Run` run in their own goroutines on the same context, and the watch starts only after the first good people refresh (`Book.Ready`); on SIGINT or SIGTERM main waits up to 10 s for them. The runner opens Discord
 (retrying with backoff), then runs each feature in its own goroutine, restarting one that fails
 without touching the others. Features subscribe to the event bus in their constructors.
 
 ## Health
 
 Parts write `<data dir>/health/<part>` (unix seconds). `-health` requires `gateway`, `silo` and
-`authentik` to be under 5 minutes old. `gateway` beats every minute while connected; `silo` after each successful request poll; `authentik` after each successful read of the Discord links (both through small wrappers in `main.go`).
+`authentik` to be fresh: under 5 minutes for `gateway` and `silo`, under 11 for `authentik` (one missed 5-minute refresh). `gateway` beats every minute from the first successful Open until shutdown; `silo` after each successful request poll; `authentik` after each successful read of the Discord links (both through small wrappers in `main.go`).
 
 ## Packages
 

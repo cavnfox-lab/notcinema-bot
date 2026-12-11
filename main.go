@@ -63,6 +63,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	slog.SetDefault(log)
 	log.Info("starting", "version", version, "config", config.Redacted(cfg))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
@@ -88,7 +89,7 @@ func run(log *slog.Logger) error {
 	deps := core.Deps{
 		Cfg:    cfg,
 		Silo:   siloClient,
-		Bot:    core.Viewer{Key: cfg.SiloBotKey},
+		Bot:    core.Viewer{Key: cfg.SiloBotKey, ProfileID: cfg.SiloBotProfileID},
 		Cal:    holyarrs.New(cfg.HolyArrsURL, cfg.HolyArrsKey, nil),
 		People: book,
 		Prefs:  prefs.New(st),
@@ -100,9 +101,18 @@ func run(log *slog.Logger) error {
 		Now:    time.Now,
 	}
 
+	// Features subscribe to the bus in their constructors, so build them
+	// before anything that publishes starts.
+	fs := append(features(deps), gatewayBeat{deps})
+
 	// Background work that is not a feature stops on ctx and is awaited.
+	// The watch waits for the first people refresh so ByUser can answer.
 	var wg sync.WaitGroup
-	for name, fn := range map[string]func(context.Context) error{"people": book.Run, "watch": watcher.Run} {
+	tasks := map[string]func(context.Context) error{
+		"people": book.Run,
+		"watch":  func(c context.Context) error { return runAfterReady(c, book.Ready(), watcher.Run) },
+	}
+	for name, fn := range tasks {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -112,7 +122,7 @@ func run(log *slog.Logger) error {
 		}()
 	}
 
-	runErr := app.Run(ctx, deps, bus, append(features(deps), gatewayBeat{deps}))
+	runErr := app.Run(ctx, deps, bus, fs)
 	stop()
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
@@ -122,6 +132,16 @@ func run(log *slog.Logger) error {
 		log.Warn("background tasks did not stop in 10s")
 	}
 	return runErr
+}
+
+// runAfterReady waits for ready (or ctx), then runs fn.
+func runAfterReady(ctx context.Context, ready <-chan struct{}, fn func(context.Context) error) error {
+	select {
+	case <-ready:
+		return fn(ctx)
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 // features is the feature list. Adding a feature is one line here.

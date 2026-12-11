@@ -44,6 +44,9 @@ type Book struct {
 	log   *slog.Logger
 	now   func() time.Time
 
+	ready     chan struct{} // closed on the first good refresh
+	readyOnce sync.Once
+
 	refreshing chan struct{} // one refresh at a time; waiters can give up
 
 	mu        sync.Mutex
@@ -82,10 +85,14 @@ func New(id core.Identity, admin core.SiloAdmin, st core.Store, staff core.Staff
 	return &Book{
 		id: id, admin: admin, st: st, staff: staff, log: log, now: now,
 		refreshing: make(chan struct{}, 1),
+		ready:      make(chan struct{}),
 		keys:       make(map[string]record),
 		userLocks:  make(map[string]chan struct{}),
 	}
 }
+
+// Ready is closed once the first refresh has worked, so ByUser has data.
+func (b *Book) Ready() <-chan struct{} { return b.ready }
 
 // Run refreshes who is who every 5 minutes and reconciles the keys every
 // 10, starting with one of each. It returns nil when ctx ends. Failures are
@@ -322,6 +329,7 @@ func (b *Book) refreshLocked(ctx context.Context) error {
 	b.gen++
 	b.tried, b.lastErr = b.now(), nil
 	b.mu.Unlock()
+	b.readyOnce.Do(func() { close(b.ready) })
 	return nil
 }
 

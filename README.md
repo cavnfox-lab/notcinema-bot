@@ -25,16 +25,17 @@ removes it when they unlink Discord.
 ```text
 docker run --rm \
   -e NOTCINEMA_DISCORD_TOKEN=... -e NOTCINEMA_GUILD_ID=... \
-  -e NOTCINEMA_SILO_ADMIN_KEY=... -e NOTCINEMA_SILO_BOT_KEY=... -e NOTCINEMA_AUTHENTIK_TOKEN=... \
+  -e NOTCINEMA_SILO_ADMIN_KEY=... -e NOTCINEMA_SILO_BOT_KEY=... -e NOTCINEMA_SILO_BOT_PROFILE_ID=... \
+  -e NOTCINEMA_AUTHENTIK_TOKEN=... -e NOTCINEMA_HOLYARRS_KEY=... \
   -v notcinema-bot:/data ghcr.io/cavnfox-lab/notcinema-bot:<version>
 ```
 
 | Variable (all `NOTCINEMA_`) | Needed | Default |
 | --- | --- | --- |
 | `DISCORD_TOKEN`, `GUILD_ID` | yes | |
-| `SILO_ADMIN_KEY`, `SILO_BOT_KEY`, `AUTHENTIK_TOKEN` | yes | |
+| `SILO_ADMIN_KEY`, `SILO_BOT_KEY`, `AUTHENTIK_TOKEN`, `HOLYARRS_KEY` | yes | |
+| `SILO_BOT_PROFILE_ID` (the profile the bot key acts as; not a secret) | yes | |
 | `DASHBOARD_CHANNEL_ID`, `ANNOUNCE_CHANNEL_ID`, `STAFF_CHANNEL_ID` | no | |
-| `HOLYARRS_KEY` | no | |
 | `SILO_URL` | no | `http://silo:8080` |
 | `AUTHENTIK_URL` | no | `http://authentik-server:9000` |
 | `HOLYARRS_URL` | no | `http://holyarrs:6262` |
@@ -44,7 +45,8 @@ Required means the bot will not start without it. The dashboard, announcements a
 posts are skipped when their channel is not set.
 
 Health check: `/notcinema-bot -health` exits 0 when the `gateway`, `silo` and `authentik`
-heartbeats in `<data dir>/health/` are under 5 minutes old, else 1.
+heartbeats in `<data dir>/health/` are fresh, else 1: under 5 minutes old for `gateway` and
+`silo`, under 11 for `authentik` (it beats on the 5-minute people refresh).
 
 ## Develop
 

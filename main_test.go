@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -15,9 +16,12 @@ import (
 )
 
 func TestMain_Wiring(t *testing.T) {
-	d, _ := coretest.NewDeps(t)
+	d, fk := coretest.NewDeps(t)
 	d.Prefs = stubPrefs{}
 	fs := features(d)
+	if !slices.Contains(fk.Events.Subscribers(), "notify") {
+		t.Fatalf("notify not subscribed after features(d): %v", fk.Events.Subscribers())
+	}
 	var got []string
 	seen := map[string]bool{}
 	for _, f := range fs {
@@ -97,4 +101,34 @@ func TestBeatingSilo_BeatsOnlyOnSuccess(t *testing.T) {
 		t.Fatal("no beat on success")
 	}
 	var _ core.SiloAdmin = s
+}
+
+func TestRunAfterReady_WaitsForReady(t *testing.T) {
+	ready := make(chan struct{})
+	started := make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = runAfterReady(ctx, ready, func(context.Context) error { close(started); return nil })
+	}()
+	select {
+	case <-started:
+		t.Fatal("started before ready")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(ready)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("did not start after ready")
+	}
+}
+
+func TestRunAfterReady_StopsOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runAfterReady(ctx, make(chan struct{}), func(context.Context) error { t.Fatal("ran"); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
 }

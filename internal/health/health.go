@@ -11,8 +11,19 @@ import (
 	"time"
 )
 
-// MaxAge is how old a heartbeat may be.
+// MaxAge is how old a heartbeat may be, unless MaxAges says otherwise.
 const MaxAge = 5 * time.Minute
+
+// MaxAges overrides MaxAge per part. authentik beats from the 5-minute people
+// refresh, so it gets room for one missed refresh.
+var MaxAges = map[string]time.Duration{"authentik": 11 * time.Minute}
+
+func maxAge(part string) time.Duration {
+	if d, ok := MaxAges[part]; ok {
+		return d
+	}
+	return MaxAge
+}
 
 // Parts are the heartbeats Check requires.
 var Parts = []string{"gateway", "silo", "authentik"}
@@ -44,7 +55,7 @@ func Check(dataDir string, now time.Time) error {
 		if err != nil {
 			return fmt.Errorf("health: %s heartbeat is unreadable", part)
 		}
-		if age := now.Sub(time.Unix(sec, 0)); age > MaxAge {
+		if age := now.Sub(time.Unix(sec, 0)); age > maxAge(part) {
 			return fmt.Errorf("health: %s last beat %s ago", part, age.Round(time.Second))
 		}
 	}

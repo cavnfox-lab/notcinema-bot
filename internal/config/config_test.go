@@ -13,11 +13,13 @@ func env(m map[string]string) func(string) string {
 
 func required() map[string]string {
 	return map[string]string{
-		"NOTCINEMA_DISCORD_TOKEN":   "tok-discord",
-		"NOTCINEMA_GUILD_ID":        "100000000000000001",
-		"NOTCINEMA_SILO_ADMIN_KEY":  "key-admin",
-		"NOTCINEMA_SILO_BOT_KEY":    "key-bot",
-		"NOTCINEMA_AUTHENTIK_TOKEN": "tok-authentik",
+		"NOTCINEMA_DISCORD_TOKEN":       "tok-discord",
+		"NOTCINEMA_GUILD_ID":            "100000000000000001",
+		"NOTCINEMA_SILO_ADMIN_KEY":      "key-admin",
+		"NOTCINEMA_SILO_BOT_KEY":        "key-bot",
+		"NOTCINEMA_AUTHENTIK_TOKEN":     "tok-authentik",
+		"NOTCINEMA_SILO_BOT_PROFILE_ID": "prof-bot",
+		"NOTCINEMA_HOLYARRS_KEY":        "key-holyarrs",
 	}
 }
 
@@ -79,5 +81,19 @@ func TestRedacted_HidesSecrets(t *testing.T) {
 	}
 	if !strings.Contains(out, "/data") {
 		t.Fatalf("Redacted dropped the data dir: %s", out)
+	}
+}
+
+func TestLoad_BotProfileAndHolyArrsKeyRequired(t *testing.T) {
+	for _, name := range []string{"NOTCINEMA_SILO_BOT_PROFILE_ID", "NOTCINEMA_HOLYARRS_KEY"} {
+		m := required()
+		delete(m, name)
+		if _, err := Load(env(m)); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("missing %s: err = %v", name, err)
+		}
+	}
+	cfg, err := Load(env(required()))
+	if err != nil || cfg.SiloBotProfileID != "prof-bot" {
+		t.Fatalf("profile id = %q, err %v", cfg.SiloBotProfileID, err)
 	}
 }

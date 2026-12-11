@@ -1069,3 +1069,35 @@ func TestRun_RefreshesReconcilesAndStops(t *testing.T) {
 	}
 	r.wantPosts(t, "Removed the Discord key for alice (Discord removed).")
 }
+
+func TestReady_ClosesAfterFirstSuccessfulRefresh(t *testing.T) {
+	r := newRig(t)
+	closed := func() bool {
+		select {
+		case <-r.book.Ready():
+			return true
+		default:
+			return false
+		}
+	}
+	if closed() {
+		t.Fatal("ready before any refresh")
+	}
+	r.id.SetErr("DiscordLinks", errors.New("down"))
+	if err := r.book.refresh(context.Background()); err == nil {
+		t.Fatal("want error")
+	}
+	if closed() {
+		t.Fatal("ready after a failed refresh")
+	}
+	r.id.SetErr("DiscordLinks", nil)
+	if err := r.book.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !closed() {
+		t.Fatal("not ready after a good refresh")
+	}
+	if err := r.book.refresh(context.Background()); err != nil { // closing twice must not panic
+		t.Fatal(err)
+	}
+}

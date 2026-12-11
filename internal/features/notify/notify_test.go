@@ -208,3 +208,11 @@ func TestNotify_Name(t *testing.T) {
 		t.Fatal("bad name or commands")
 	}
 }
+
+func TestNotify_SubscribesInNew(t *testing.T) {
+	d, fk := coretest.NewDeps(t)
+	New(d)
+	if got := fk.Events.Subscribers(); len(got) != 1 || got[0] != "notify" {
+		t.Fatalf("subscribers right after New = %v", got)
+	}
+}

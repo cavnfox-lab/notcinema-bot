@@ -29,6 +29,7 @@ func Load(getenv func(string) string) (core.Config, error) {
 		SiloURL:          or("SILO_URL", "http://silo:8080"),
 		SiloAdminKey:     get("SILO_ADMIN_KEY"),
 		SiloBotKey:       get("SILO_BOT_KEY"),
+		SiloBotProfileID: get("SILO_BOT_PROFILE_ID"),
 		AuthentikURL:     or("AUTHENTIK_URL", "http://authentik-server:9000"),
 		AuthentikToken:   get("AUTHENTIK_TOKEN"),
 		HolyArrsURL:      or("HOLYARRS_URL", "http://holyarrs:6262"),
@@ -41,7 +42,9 @@ func Load(getenv func(string) string) (core.Config, error) {
 		{"GUILD_ID", cfg.GuildID},
 		{"SILO_ADMIN_KEY", cfg.SiloAdminKey},
 		{"SILO_BOT_KEY", cfg.SiloBotKey},
+		{"SILO_BOT_PROFILE_ID", cfg.SiloBotProfileID},
 		{"AUTHENTIK_TOKEN", cfg.AuthentikToken},
+		{"HOLYARRS_KEY", cfg.HolyArrsKey},
 	} {
 		if r.val == "" {
 			missing = append(missing, prefix+r.name)
@@ -57,9 +60,9 @@ func Load(getenv func(string) string) (core.Config, error) {
 // whether it is set. Log this instead of the Config itself.
 func Redacted(cfg core.Config) string {
 	return fmt.Sprintf("discord_token=%s guild_set=%t dashboard_channel_set=%t announce_channel_set=%t staff_channel_set=%t "+
-		"silo_url=%s silo_admin_key=%s silo_bot_key=%s authentik_url=%s authentik_token=%s holyarrs_url=%s holyarrs_key=%s data_dir=%s",
+		"silo_url=%s silo_admin_key=%s silo_bot_key=%s silo_bot_profile_set=%t authentik_url=%s authentik_token=%s holyarrs_url=%s holyarrs_key=%s data_dir=%s",
 		secret(cfg.BotToken), cfg.GuildID != "", cfg.DashboardChannel != "", cfg.AnnounceChannel != "", cfg.StaffChannel != "",
-		cfg.SiloURL, secret(cfg.SiloAdminKey), secret(cfg.SiloBotKey), cfg.AuthentikURL, secret(cfg.AuthentikToken),
+		cfg.SiloURL, secret(cfg.SiloAdminKey), secret(cfg.SiloBotKey), cfg.SiloBotProfileID != "", cfg.AuthentikURL, secret(cfg.AuthentikToken),
 		cfg.HolyArrsURL, secret(cfg.HolyArrsKey), cfg.DataDir)
 }
 

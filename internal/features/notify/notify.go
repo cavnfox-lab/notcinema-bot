@@ -20,11 +20,15 @@ const (
 type Feature struct {
 	d      core.Deps
 	closed map[string]time.Time // Discord id -> when "DMs closed" was last logged
+	events <-chan core.Event
 }
 
 var _ core.Feature = (*Feature)(nil)
 
-func New(d core.Deps) *Feature { return &Feature{d: d, closed: map[string]time.Time{}} }
+// New subscribes at once, so events published before Run starts are kept.
+func New(d core.Deps) *Feature {
+	return &Feature{d: d, closed: map[string]time.Time{}, events: d.Events.Subscribe("notify")}
+}
 
 func (*Feature) Name() string { return "notify" }
 
@@ -32,7 +36,7 @@ func (*Feature) Commands() []core.Command { return nil }
 
 // Run handles events one at a time until ctx ends or the bus closes.
 func (f *Feature) Run(ctx context.Context) error {
-	ch := f.d.Events.Subscribe("notify")
+	ch := f.events
 	for {
 		select {
 		case <-ctx.Done():

@@ -49,3 +49,24 @@ func TestCheck_Missing(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestCheck_AuthentikAllowsOneMissedRefresh(t *testing.T) {
+	dir := t.TempDir()
+	beatAll(t, dir, t0)
+	if err := Check(dir, t0.Add(10*time.Minute)); err == nil || strings.Contains(err.Error(), "authentik") {
+		// gateway and silo are stale at 10 min; only authentik may pass
+		t.Fatalf("err = %v", err)
+	}
+	for _, p := range []string{"gateway", "silo"} {
+		if err := Beat(dir, p, t0.Add(10*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Check(dir, t0.Add(10*time.Minute)); err != nil {
+		t.Fatalf("authentik at 10 min: %v", err)
+	}
+	err := Check(dir, t0.Add(12*time.Minute))
+	if err == nil || !strings.Contains(err.Error(), "authentik") {
+		t.Fatalf("authentik at 12 min: %v", err)
+	}
+}
