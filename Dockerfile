@@ -1,0 +1,12 @@
+FROM golang:1.27.4 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /notcinema-bot .
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /notcinema-bot /notcinema-bot
+USER 65532
+ENTRYPOINT ["/notcinema-bot"]
