@@ -8,15 +8,27 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/cavnfox-lab/notcinema-bot/internal/app"
+	"github.com/cavnfox-lab/notcinema-bot/internal/authentik"
 	"github.com/cavnfox-lab/notcinema-bot/internal/config"
 	"github.com/cavnfox-lab/notcinema-bot/internal/core"
 	"github.com/cavnfox-lab/notcinema-bot/internal/discordgw"
+	"github.com/cavnfox-lab/notcinema-bot/internal/features/account"
+	"github.com/cavnfox-lab/notcinema-bot/internal/features/announce"
+	"github.com/cavnfox-lab/notcinema-bot/internal/features/dashboard"
+	"github.com/cavnfox-lab/notcinema-bot/internal/features/notify"
+	"github.com/cavnfox-lab/notcinema-bot/internal/features/requests"
 	"github.com/cavnfox-lab/notcinema-bot/internal/health"
+	"github.com/cavnfox-lab/notcinema-bot/internal/holyarrs"
+	"github.com/cavnfox-lab/notcinema-bot/internal/people"
+	"github.com/cavnfox-lab/notcinema-bot/internal/prefs"
+	"github.com/cavnfox-lab/notcinema-bot/internal/silo"
 	"github.com/cavnfox-lab/notcinema-bot/internal/store"
+	"github.com/cavnfox-lab/notcinema-bot/internal/watch"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -65,19 +77,92 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	bus := app.NewBus(log)
+	staff := people.NewStaff(dc, cfg.StaffChannel, time.Now)
+
+	siloClient := silo.New(cfg.SiloURL, cfg.SiloAdminKey, nil)
+	admin := beatingSilo{siloClient.Admin(), cfg.DataDir, time.Now}
+	ident := beatingIdentity{authentik.New(cfg.AuthentikURL, cfg.AuthentikToken, nil), cfg.DataDir, time.Now}
+	book := people.New(ident, admin, st, staff, log, time.Now)
+	watcher := watch.New(admin, st, staff, bus.Publish, time.Now)
+
 	deps := core.Deps{
 		Cfg:    cfg,
+		Silo:   siloClient,
+		Bot:    core.Viewer{Key: cfg.SiloBotKey},
+		Cal:    holyarrs.New(cfg.HolyArrsURL, cfg.HolyArrsKey, nil),
+		People: book,
+		Prefs:  prefs.New(st),
+		Staff:  staff,
 		DC:     dc,
 		Store:  st,
 		Events: bus,
 		Log:    log,
 		Now:    time.Now,
 	}
-	// Adding a feature is one line here.
-	features := []core.Feature{
-		gatewayBeat{deps},
+
+	// Background work that is not a feature stops on ctx and is awaited.
+	var wg sync.WaitGroup
+	for name, fn := range map[string]func(context.Context) error{"people": book.Run, "watch": watcher.Run} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := fn(ctx); err != nil && ctx.Err() == nil {
+				log.Error("background task stopped", "task", name, "err", err)
+			}
+		}()
 	}
-	return app.Run(ctx, deps, bus, features)
+
+	runErr := app.Run(ctx, deps, bus, append(features(deps), gatewayBeat{deps}))
+	stop()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		log.Warn("background tasks did not stop in 10s")
+	}
+	return runErr
+}
+
+// features is the feature list. Adding a feature is one line here.
+func features(d core.Deps) []core.Feature {
+	return []core.Feature{
+		account.New(d),
+		requests.New(d),
+		notify.New(d),
+		dashboard.New(d),
+		announce.New(d),
+	}
+}
+
+// beatingIdentity records the "authentik" heartbeat after each successful read.
+type beatingIdentity struct {
+	core.Identity
+	dir string
+	now func() time.Time
+}
+
+func (b beatingIdentity) DiscordLinks(ctx context.Context) (map[string]string, error) {
+	m, err := b.Identity.DiscordLinks(ctx)
+	if err == nil {
+		_ = health.Beat(b.dir, "authentik", b.now())
+	}
+	return m, err
+}
+
+// beatingSilo records the "silo" heartbeat after each successful request poll.
+type beatingSilo struct {
+	core.SiloAdmin
+	dir string
+	now func() time.Time
+}
+
+func (b beatingSilo) AllRequests(ctx context.Context) ([]core.Request, error) {
+	r, err := b.SiloAdmin.AllRequests(ctx)
+	if err == nil {
+		_ = health.Beat(b.dir, "silo", b.now())
+	}
+	return r, err
 }
 
 // gatewayBeat records the "gateway" heartbeat. The app starts features only

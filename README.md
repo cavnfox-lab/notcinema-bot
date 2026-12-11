@@ -1,8 +1,24 @@
 # notcinema-bot
 
 The NotCinema Discord bot. One Go binary that dials out to Discord, Silo, authentik and
-HolyArrs and never listens on a port. It is built in tasks: this is the skeleton (core types
-and ports, config, health check, the Discord gateway and CI). Features land on top of it.
+HolyArrs and never listens on a port.
+
+It lets members of the Discord server search and request movies and shows, tells them by DM
+when a request is approved, declined or ready to watch, keeps a dashboard of what was added
+and what is coming, and announces new titles. Each person's Discord account is matched to
+their NotCinema account through authentik; the bot makes a limited requests key for them and
+removes it when they unlink Discord.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/link` | Shows which NotCinema account your Discord is linked to |
+| `/alerts on\|off` | Turns DMs about your requests on or off |
+| `/privacy` | Says what the bot keeps about you |
+| `/search query` | Finds a movie or show |
+| `/request title` | Asks for a movie or show |
+| `/status` | Lists your requests |
 
 ## Run
 
@@ -24,13 +40,16 @@ docker run --rm \
 | `HOLYARRS_URL` | no | `http://holyarrs:6262` |
 | `DATA_DIR` | no | `/data` |
 
+Required means the bot will not start without it. The dashboard, announcements and staff
+posts are skipped when their channel is not set.
+
 Health check: `/notcinema-bot -health` exits 0 when the `gateway`, `silo` and `authentik`
 heartbeats in `<data dir>/health/` are under 5 minutes old, else 1.
 
 ## Develop
 
 ```text
-go vet ./... && go test ./...
+go vet ./... && go test -race ./...
 ```
 
 See [ARCHITECTURE.md](ARCHITECTURE.md). Security reports: [SECURITY.md](SECURITY.md). MIT licence.

@@ -6,7 +6,10 @@
 // features. Only main wires concrete types together.
 package core
 
-import "time"
+import (
+	"log/slog"
+	"time"
+)
 
 // ContentID is Silo's id for one title (a movie, or a show as a whole).
 type ContentID string
@@ -25,6 +28,9 @@ type Viewer struct{ Key, ProfileID string }
 
 // String hides the key in logs and errors.
 func (Viewer) String() string { return "viewer(redacted)" }
+
+// LogValue keeps slog handlers (JSON included) from printing the fields.
+func (Viewer) LogValue() slog.Value { return slog.StringValue("viewer(redacted)") }
 
 // GoString keeps %#v from printing the fields too.
 func (Viewer) GoString() string { return "viewer(redacted)" }

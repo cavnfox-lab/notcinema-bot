@@ -34,11 +34,35 @@ Rules:
 
 ## Runtime
 
-`main` -> config -> store -> Discord gateway -> features -> `app.Run`. The runner opens Discord
+`main` -> config -> store -> Discord gateway -> Silo, authentik and HolyArrs clients -> staff, people and watch -> features -> `app.Run`. `people.Run` and `watch.Run` run in their own goroutines on the same context; on SIGINT or SIGTERM main waits up to 10 s for them. The runner opens Discord
 (retrying with backoff), then runs each feature in its own goroutine, restarting one that fails
 without touching the others. Features subscribe to the event bus in their constructors.
 
 ## Health
 
 Parts write `<data dir>/health/<part>` (unix seconds). `-health` requires `gateway`, `silo` and
-`authentik` to be under 5 minutes old. Only `gateway` is written so far.
+`authentik` to be under 5 minutes old. `gateway` beats every minute while connected; `silo` after each successful request poll; `authentik` after each successful read of the Discord links (both through small wrappers in `main.go`).
+
+## Packages
+
+| Package | Role |
+| --- | --- |
+| `internal/core` | Domain types and ports; standard library only |
+| `internal/config` | Reads `NOTCINEMA_` variables; `Redacted` for logs |
+| `internal/store` | Atomic JSON files in the data folder |
+| `internal/health` | Heartbeat files and the `-health` check |
+| `internal/silo` | Silo client (per-person calls) and the admin adapter |
+| `internal/authentik` | Discord links from authentik |
+| `internal/holyarrs` | Upcoming-release calendar and artwork |
+| `internal/people` | Discord to authentik to Silo mapping, key reconcile, staff channel posts |
+| `internal/watch` | Polls requests every 60 s and publishes events |
+| `internal/prefs` | Each person's alert choice |
+| `internal/postergrid` | Posters in, one JPEG out |
+| `internal/discordgw` | The only package that uses discordgo |
+| `internal/app` | Event bus, interaction router, feature runner |
+| `internal/features/account` | `/link`, `/alerts`, `/privacy` |
+| `internal/features/requests` | `/search`, `/request`, `/status` |
+| `internal/features/notify` | DMs on approved, declined and ready |
+| `internal/features/dashboard` | The dashboard message, every 15 min |
+| `internal/features/announce` | New-title announcements, every 5 min |
+| `internal/coretest` | In-memory fakes for tests |
