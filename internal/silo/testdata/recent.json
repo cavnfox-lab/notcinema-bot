@@ -1,9 +1,0 @@
-{"window_cursor":"eyJ3IjoxfQ","items":[
-{"content_id":"movie:the-matrix-1999","type":"movie","title":"The Matrix","year":1999,"genres":["Action"],"keywords":[],"status":"matched","added_at":"2026-12-10T07:00:00.000Z","poster_url":"/api/v2/artwork/posters%2Fm1.webp?exp=1765400000&sig=abc","poster_thumbhash":"x"},
-{"content_id":"series:breaking-bad-2008","type":"series","title":"Breaking Bad","year":2008,"genres":["Drama"],"keywords":[],"status":"matched","show_status":"Ended","added_at":"2026-12-10T06:00:00.000Z","poster_url":"/api/v2/artwork/posters%2Fbb.webp?exp=1765400000&sig=def"},
-{"content_id":"season:bb-s2","type":"season","title":"Season 2","series_id":"series:breaking-bad-2008","series_title":"Breaking Bad","season_number":2,"year":2009,"genres":[],"keywords":[],"status":"matched","added_at":"2026-12-10T05:30:00.000Z","poster_url":"/api/v2/artwork/posters%2Fbb-s2.webp?exp=1765400000&sig=ghi"},
-{"content_id":"season:orphan-s1","type":"season","title":"Season 1","year":2020,"genres":[],"keywords":[],"status":"matched","added_at":"2026-12-10T05:20:00.000Z"},
-{"content_id":"audiobook:book","type":"audiobook","title":"Book","year":2020,"genres":[],"keywords":[],"status":"matched","added_at":"2026-12-10T05:00:00.000Z"},
-{"content_id":"movie:no-date","type":"movie","title":"No Date","year":2001,"genres":[],"keywords":[],"status":"matched"},
-{"content_id":"movie:old-1990","type":"movie","title":"Old","year":1990,"genres":[],"keywords":[],"status":"matched","added_at":"2026-11-01T00:00:00.000Z"}],
-"page":{"next_cursor":"eyJvIjo1MH0","has_more":true},"total":1240,"total_exact":false}

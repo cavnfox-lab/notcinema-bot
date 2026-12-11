@@ -81,14 +81,17 @@ type wireItem struct {
 	Type            string    `json:"type"`
 	Title           string    `json:"title"`
 	SeriesTitle     string    `json:"series_title"`
+	SeasonNumber    *int      `json:"season_number"`
 	Year            int       `json:"year"`
 	PosterURL       string    `json:"poster_url"`
+	PosterIsStill   *bool     `json:"poster_is_episode_still"`
 	SeriesPosterURL string    `json:"series_poster_url"`
 	AddedAt         time.Time `json:"added_at"`
 }
 
 type wireItems struct {
 	Items []wireItem `json:"items"`
+	Page  wirePage   `json:"page"`
 }
 
 type wireUser struct {
@@ -190,33 +193,37 @@ func (w wireRequest) toCore() core.Request {
 	}
 }
 
-// toCore maps a catalog card; ok is false for types the bot does not show.
-// A season or episode card stands for its show: it takes the show's id, name
-// and poster, and is left out when the card does not name its show, so a line
-// never reads "Season 2" or an episode title (ruling R23).
-func (w wireItem) toCore() (core.NewItem, bool) {
-	it := core.NewItem{
-		ContentID: core.ContentID(w.ContentID), SeriesID: core.ContentID(w.SeriesID),
-		Name: w.Title, Year: w.Year, PosterURL: w.PosterURL, AddedAt: w.AddedAt,
-	}
-	switch w.Type {
-	case "movie":
-		it.Kind = core.KindMovie
-	case "series":
-		it.Kind = core.KindShow
-	case "season", "episode":
-		if w.SeriesID == "" || strings.TrimSpace(w.SeriesTitle) == "" {
-			return core.NewItem{}, false
-		}
-		it.Kind = core.KindShow
-		it.Name = w.SeriesTitle
-		if w.SeriesPosterURL != "" {
-			it.PosterURL = w.SeriesPosterURL
-		}
-	default:
+// movie maps a movie card; ok is false for any other type.
+func (w wireItem) movie() (core.NewItem, bool) {
+	if w.Type != "movie" || w.ContentID == "" {
 		return core.NewItem{}, false
 	}
-	return it, true
+	return core.NewItem{
+		ContentID: core.ContentID(w.ContentID), Kind: core.KindMovie,
+		Name: w.Title, Year: w.Year, PosterURL: w.PosterURL, AddedAt: w.AddedAt,
+	}, true
+}
+
+// season maps an episode card to the season of its show it stands for. It is
+// named by its show and points at it, never "Season N" or an episode title
+// (ruling R23); a card that does not name its show, a special (season 0) and
+// a card without a season are left out. The poster is the show's: Silo's
+// card poster is the season poster, the show's or the episode still, and a
+// still is no poster, so it is used only when Silo says it is not one.
+func (w wireItem) season() (core.NewItem, bool) {
+	if w.Type != "episode" || w.SeriesID == "" || strings.TrimSpace(w.SeriesTitle) == "" ||
+		w.SeasonNumber == nil || *w.SeasonNumber < 1 {
+		return core.NewItem{}, false
+	}
+	poster := w.SeriesPosterURL
+	if poster == "" && w.PosterIsStill != nil && !*w.PosterIsStill {
+		poster = w.PosterURL
+	}
+	id := core.ContentID(w.SeriesID)
+	return core.NewItem{
+		ContentID: id, SeriesID: id, Kind: core.KindShow, Name: w.SeriesTitle,
+		Year: w.Year, Season: *w.SeasonNumber, PosterURL: poster, AddedAt: w.AddedAt,
+	}, true
 }
 
 // subjectOf is the part of "issuer|uuid" after the last bar, lowercased.

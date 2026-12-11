@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -259,40 +262,183 @@ func TestMyRequests_ClampsLimit(t *testing.T) {
 	}
 }
 
-// RecentlyAdded reads the catalog browse, a route Silo's catalog:read scope
-// admits (/recommendations/recently-added is refused for scoped keys).
-func TestRecentlyAdded_CatalogBrowse(t *testing.T) {
+// recentServer answers the catalog browse the way Silo does: movies from
+// one page, episodes from recent_episodes_<n>.json by cursor. It records
+// every query it was sent.
+func recentServer(t *testing.T, queries *[]url.Values) *Client {
+	t.Helper()
+	var mu sync.Mutex
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if r.Method != "GET" || r.URL.Path != "/api/v2/catalog" || q.Get("type") != "video" || q.Get("sort") != "-added_at" || q.Get("limit") != "20" {
+		mu.Lock()
+		*queries = append(*queries, q)
+		mu.Unlock()
+		if r.Method != "GET" || r.URL.Path != "/api/v2/catalog" {
 			t.Errorf("request %s %s", r.Method, r.URL)
 		}
 		if r.Header.Get("Authorization") != "Bearer "+userKey || r.Header.Get("X-Profile-Id") != "p1" {
 			t.Errorf("bad auth headers")
 		}
-		reply(t, w, "recent.json")
+		switch q.Get("type") + "/" + q.Get("cursor") {
+		case "movie/":
+			reply(t, w, "recent_movies.json")
+		case "episode/":
+			reply(t, w, "recent_episodes_1.json")
+		case "episode/eyJvIjoyMDB9":
+			reply(t, w, "recent_episodes_2.json")
+		default:
+			t.Errorf("unexpected page %s", r.URL.RawQuery)
+			_, _ = w.Write([]byte(`{"items":[],"page":{"has_more":false}}`))
+		}
 	})
 	c.now = func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) }
+	return c
+}
+
+// RecentlyAdded reads the catalog browse (scope catalog:read): one page of
+// movies, and episodes paged until they are older than the window, folded
+// into one item per season of a show.
+func TestRecentlyAdded_MoviesAndSeasons(t *testing.T) {
+	var qs []url.Values
+	c := recentServer(t, &qs)
 	got, err := c.RecentlyAdded(context.Background(), viewer, 7, 20)
-	if err != nil || len(got) != 3 {
-		t.Fatalf("%+v %v", got, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if m := got[0]; m.Kind != core.KindMovie || m.ContentID != "movie:the-matrix-1999" || m.Name != "The Matrix" || !strings.Contains(m.PosterURL, "sig=abc") || m.AddedAt.IsZero() {
-		t.Fatalf("movie %+v", m)
+	type row struct {
+		id     core.ContentID
+		kind   core.Kind
+		name   string
+		year   int
+		season int
+		at     string
+		poster string
 	}
-	if s := got[1]; s.Kind != core.KindShow || s.ContentID != "series:breaking-bad-2008" || s.Name != "Breaking Bad" {
-		t.Fatalf("series %+v", s)
+	want := []row{
+		{"series:severance-2022", core.KindShow, "Severance", 2022, 2, "2026-12-10T09:00:00Z", "sig=sev"},
+		{"movie:the-matrix-1999", core.KindMovie, "The Matrix", 1999, 0, "2026-12-10T07:00:00Z", "sig=abc"},
+		// The only art is an episode still: no poster rather than a still.
+		{"series:the-bear-2022", core.KindShow, "The Bear", 2022, 3, "2026-12-10T06:00:00Z", ""},
+		{"series:andor-2022", core.KindShow, "Andor", 2022, 1, "2026-12-09T20:00:00Z", "sig=and"},
+		{"series:severance-2022", core.KindShow, "Severance", 2022, 1, "2026-12-05T10:00:00Z", "sig=sev"},
+		// No series poster on the card, but its poster is not a still.
+		{"series:the-bear-2022", core.KindShow, "The Bear", 2022, 2, "2026-12-04T10:00:00Z", "sig=b2p"},
 	}
-	// A season row is named by its show and points at it: never "Season N".
-	if s := got[2]; s.Kind != core.KindShow || s.SeriesID != "series:breaking-bad-2008" || s.Name != "Breaking Bad" {
-		t.Fatalf("season %+v", s)
+	if len(got) != len(want) {
+		t.Fatalf("got %d items, want %d: %+v", len(got), len(want), got)
+	}
+	for i, w := range want {
+		g := got[i]
+		ok := g.ContentID == w.id && g.Kind == w.kind && g.Name == w.name && g.Year == w.year &&
+			g.Season == w.season && g.AddedAt.UTC().Format(time.RFC3339) == w.at
+		if w.poster == "" {
+			ok = ok && g.PosterURL == ""
+		} else {
+			ok = ok && strings.Contains(g.PosterURL, w.poster)
+		}
+		if !ok {
+			t.Errorf("item %d = %+v, want %+v", i, g, w)
+		}
+	}
+	// Specials, episodes without their show's name, undated ones and those
+	// older than the window are left out.
+	for _, g := range got {
+		if g.Season == 0 && g.Kind == core.KindShow || g.ContentID == "series:orphan" || g.ContentID == "series:undated" || g.ContentID == "series:old-show" {
+			t.Errorf("should be left out: %+v", g)
+		}
+	}
+	if len(qs) != 3 {
+		t.Fatalf("%d requests, want movies + 2 episode pages: %v", len(qs), qs)
+	}
+	m := qs[0]
+	if m.Get("type") != "movie" || m.Get("sort") != "-added_at" || m.Get("skip_total") != "true" || m.Get("limit") != "20" {
+		t.Errorf("movie query %v", m)
+	}
+	for i, q := range qs[1:] {
+		if q.Get("type") != "episode" || q.Get("sort") != "-added_at" || q.Get("skip_total") != "true" || q.Get("limit") != "200" {
+			t.Errorf("episode query %d %v", i+1, q)
+		}
+	}
+	if qs[1].Get("cursor") != "" || qs[2].Get("cursor") != "eyJvIjoyMDB9" {
+		t.Errorf("cursors %q %q", qs[1].Get("cursor"), qs[2].Get("cursor"))
+	}
+}
+
+// A page with an episode older than the window is the last one read, even
+// when Silo says there is more.
+func TestRecentlyAdded_StopsAtWindow(t *testing.T) {
+	var qs []url.Values
+	c := recentServer(t, &qs)
+	if _, err := c.RecentlyAdded(context.Background(), viewer, 7, 20); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range qs {
+		if q.Get("cursor") == "eyJvIjo0MDB9" {
+			t.Fatal("read past the window")
+		}
+	}
+}
+
+// At most five pages of episodes are read, however recent they all are.
+func TestRecentlyAdded_EpisodePagesCapped(t *testing.T) {
+	var episodePages int
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("type") == "movie" {
+			_, _ = w.Write([]byte(`{"items":[],"page":{"has_more":false}}`))
+			return
+		}
+		episodePages++
+		at := now.Add(-time.Duration(episodePages) * time.Minute).Format("2006-01-02T15:04:05.000Z")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": []map[string]any{{
+				"content_id": fmt.Sprintf("episode:x-%d", episodePages), "type": "episode", "title": "E",
+				"series_id": "series:x", "series_title": "X", "season_number": 1, "episode_number": episodePages,
+				"genres": []string{}, "keywords": []string{}, "status": "matched", "added_at": at,
+			}},
+			"page": map[string]any{"has_more": true, "next_cursor": fmt.Sprintf("p%d", episodePages+1)},
+		})
+	})
+	c.now = func() time.Time { return now }
+	got, err := c.RecentlyAdded(context.Background(), viewer, 2, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if episodePages != 5 {
+		t.Fatalf("read %d episode pages, want 5", episodePages)
+	}
+	if len(got) != 1 || got[0].Season != 1 || !got[0].AddedAt.Equal(now.Add(-time.Minute)) {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+// Once limit seasons are known, later pages cannot make the newest limit
+// items: no more pages are read.
+func TestRecentlyAdded_EnoughSeasonsStopsPaging(t *testing.T) {
+	var qs []url.Values
+	c := recentServer(t, &qs)
+	got, err := c.RecentlyAdded(context.Background(), viewer, 7, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(qs) != 2 {
+		t.Fatalf("%d requests, want movies + 1 episode page", len(qs))
+	}
+	if len(got) != 2 || got[0].ContentID != "series:severance-2022" || got[1].ContentID != "movie:the-matrix-1999" {
+		t.Fatalf("got %+v", got)
 	}
 }
 
 func TestRecentlyAdded_LimitBounds(t *testing.T) {
-	var got []string
+	var movies, episodes []string
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, r.URL.Query().Get("limit"))
+		q := r.URL.Query()
+		if q.Get("type") == "movie" {
+			movies = append(movies, q.Get("limit"))
+		} else {
+			episodes = append(episodes, q.Get("limit"))
+		}
 		_, _ = w.Write([]byte(`{"items":[]}`))
 	})
 	for _, l := range []int{500, 50, 0} {
@@ -300,18 +446,28 @@ func TestRecentlyAdded_LimitBounds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if strings.Join(got, ",") != "200,50,1" {
-		t.Fatalf("limits %v", got)
+	if strings.Join(movies, ",") != "200,50,1" || strings.Join(episodes, ",") != "200,200,200" {
+		t.Fatalf("limits movies %v episodes %v", movies, episodes)
 	}
 }
 
-func TestWireItem_EpisodeUsesShow(t *testing.T) {
-	it, ok := wireItem{ContentID: "e1", Type: "episode", Title: "Pilot", SeriesID: "s1", SeriesTitle: "Breaking Bad", PosterURL: "/still", SeriesPosterURL: "/show", AddedAt: time.Now()}.toCore()
-	if !ok || it.Name != "Breaking Bad" || it.SeriesID != "s1" || it.PosterURL != "/show" {
-		t.Fatalf("%+v %v", it, ok)
-	}
-	if _, ok := (wireItem{ContentID: "e2", Type: "episode", Title: "Pilot", AddedAt: time.Now()}).toCore(); ok {
-		t.Fatal("an episode without its show must be skipped")
+// A failed later page fails the whole answer: half a list would read as
+// "nothing new" for the shows on the missing pages.
+func TestRecentlyAdded_LaterPageFails(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case q.Get("type") == "movie":
+			reply(t, w, "recent_movies.json")
+		case q.Get("cursor") == "":
+			reply(t, w, "recent_episodes_1.json")
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	})
+	c.now = func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) }
+	if _, err := c.RecentlyAdded(context.Background(), viewer, 7, 20); !errors.Is(err, core.ErrUnavailable) {
+		t.Fatalf("err = %v", err)
 	}
 }
 

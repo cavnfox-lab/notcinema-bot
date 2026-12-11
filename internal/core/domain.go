@@ -122,12 +122,16 @@ type NewRequest struct {
 	Seasons    []int
 }
 
-// NewItem is a title or episode that just reached the library.
+// NewItem is a movie, or one season of a show, that just reached the
+// library. A show item means "this season of this show got episodes": its
+// ContentID is the show's, Name the show's name, and AddedAt its newest
+// episode's. Seasons start at 1; specials are never an item.
 type NewItem struct {
 	ContentID, SeriesID ContentID
 	Kind                Kind
 	Name                string
 	Year                int
+	Season              int // shows only; 0 for a movie
 	PosterURL           string
 	AddedAt             time.Time
 }

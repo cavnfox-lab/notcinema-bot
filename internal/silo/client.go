@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,8 @@ const (
 	maxAllReq = 500
 	// maxCatalogPage is the largest page GET /api/v2/catalog answers.
 	maxCatalogPage = 200
+	// maxEpisodePages bounds how far back RecentlyAdded pages episodes.
+	maxEpisodePages = 5
 )
 
 // Client talks to one Silo server.
@@ -253,31 +256,101 @@ func requestsOf(in []wireRequest) []core.Request {
 	return out
 }
 
-// RecentlyAdded lists the movies and shows added to the library in the last
-// days, newest first, at most limit (Silo caps a page at 200). It reads the
-// catalog browse, GET /api/v2/catalog, which a key scoped catalog:read may
-// call; /recommendations/recently-added is refused for every scoped key and
-// also hides what the bot's own profile has watched. A show's date is when it
-// first reached the library (the catalog's added_at), so a show is new once.
+// RecentlyAdded lists the movies, and the seasons of shows, added to the
+// library in the last days (0: no window), newest first, at most limit (1 to
+// 200). It reads the catalog browse, GET /api/v2/catalog, which a key scoped
+// catalog:read may call; /recommendations/recently-added is refused for every
+// scoped key and also hides what the bot's own profile has watched.
+//
+// Movies come from one page of type=movie. Shows come from episodes
+// (type=episode), because a series card carries the date the show first
+// reached the library, so a new season of an old show never shows there.
+// Episodes are paged (the cursor binds the same query) until one is older
+// than the window, Silo has no more, limit seasons are known or five pages
+// of 200 are read, and are folded into one item per (show, season), dated by
+// its newest episode. Any failed page fails the whole answer.
 func (c *Client) RecentlyAdded(ctx context.Context, v core.Viewer, days, limit int) ([]core.NewItem, error) {
-	var w wireItems
-	q := url.Values{
-		"type": {"video"}, "sort": {"-added_at"}, "skip_total": {"true"},
-		"limit": {strconv.Itoa(min(max(limit, 1), maxCatalogPage))},
+	limit = min(max(limit, 1), maxCatalogPage)
+	var cutoff time.Time
+	if days > 0 {
+		cutoff = c.now().Add(-time.Duration(days) * 24 * time.Hour)
 	}
-	if err := c.get(ctx, "recently added", "/api/v2/catalog", q, v, &w); err != nil {
+	// No date means the window cannot be applied: such a card is left out.
+	inWindow := func(t time.Time) bool { return !t.IsZero() && !t.Before(cutoff) }
+
+	q := url.Values{
+		"type": {"movie"}, "sort": {"-added_at"}, "skip_total": {"true"},
+		"limit": {strconv.Itoa(limit)},
+	}
+	var movies wireItems
+	if err := c.get(ctx, "recently added", "/api/v2/catalog", q, v, &movies); err != nil {
 		return nil, err
 	}
-	cutoff := c.now().Add(-time.Duration(max(days, 0)) * 24 * time.Hour)
-	out := make([]core.NewItem, 0, len(w.Items))
-	for _, it := range w.Items {
-		// No date means the window cannot be applied: leave it out.
-		if it.AddedAt.IsZero() || (days > 0 && it.AddedAt.Before(cutoff)) {
-			continue
+	out := make([]core.NewItem, 0, limit)
+	for _, it := range movies.Items {
+		if m, ok := it.movie(); ok && inWindow(m.AddedAt) {
+			out = append(out, m)
 		}
-		if item, ok := it.toCore(); ok {
-			out = append(out, item)
+	}
+	seasons, err := c.recentSeasons(ctx, v, limit, inWindow)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, seasons...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].AddedAt.After(out[j].AddedAt) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// recentSeasons pages episodes newest first and folds them into seasons. It
+// stops once limit seasons are known: Silo sorts by added_at, so any season
+// found later is older than all of them and cannot make the newest limit.
+func (c *Client) recentSeasons(ctx context.Context, v core.Viewer, limit int, inWindow func(time.Time) bool) ([]core.NewItem, error) {
+	type key struct {
+		series core.ContentID
+		season int
+	}
+	q := url.Values{
+		"type": {"episode"}, "sort": {"-added_at"}, "skip_total": {"true"},
+		"limit": {strconv.Itoa(maxCatalogPage)},
+	}
+	index := map[key]int{}
+	var out []core.NewItem
+	for page := 0; page < maxEpisodePages; page++ {
+		var w wireItems
+		if err := c.get(ctx, "recently added episodes", "/api/v2/catalog", q, v, &w); err != nil {
+			return nil, err
 		}
+		older := false
+		for _, it := range w.Items {
+			if !it.AddedAt.IsZero() && !inWindow(it.AddedAt) {
+				older = true
+				continue
+			}
+			s, ok := it.season()
+			if !ok || !inWindow(s.AddedAt) {
+				continue
+			}
+			k := key{s.ContentID, s.Season}
+			i, seen := index[k]
+			if !seen {
+				index[k] = len(out)
+				out = append(out, s)
+				continue
+			}
+			if s.AddedAt.After(out[i].AddedAt) {
+				out[i].AddedAt = s.AddedAt
+			}
+			if out[i].PosterURL == "" {
+				out[i].PosterURL = s.PosterURL
+			}
+		}
+		if older || !w.Page.HasMore || w.Page.NextCursor == "" || len(out) >= limit {
+			break
+		}
+		q.Set("cursor", w.Page.NextCursor)
 	}
 	return out, nil
 }
