@@ -1,0 +1,1 @@
+{"items":[{"id":"i0","issuer":"https://other.example/","external_subject":"https://other.example/|ZZZ"},{"id":"i1","issuer":"https://account.notcinema.com/application/o/silo/","external_subject":"https://account.notcinema.com/application/o/silo/|ABC-1"}],"page":{"has_more":false,"next_cursor":""}}

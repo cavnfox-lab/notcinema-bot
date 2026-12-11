@@ -1,0 +1,200 @@
+package silo
+
+import (
+	"strings"
+	"time"
+
+	"github.com/cavnfox-lab/notcinema-bot/internal/core"
+)
+
+type wireWording struct {
+	Detail string `json:"detail"`
+	Label  string `json:"label"`
+}
+
+type wireState struct {
+	Requestable bool        `json:"requestable"`
+	Wording     wireWording `json:"wording"`
+}
+
+type wireResult struct {
+	TMDBID           int       `json:"tmdb_id"`
+	MediaType        string    `json:"media_type"`
+	Title            string    `json:"title"`
+	Year             int       `json:"year"`
+	Overview         string    `json:"overview"`
+	PosterPath       string    `json:"poster_path"`
+	LibraryContentID string    `json:"library_content_id"`
+	Availability     string    `json:"availability"`
+	Request          wireState `json:"request"`
+}
+
+type wireSearch struct {
+	Results []wireResult `json:"results"`
+}
+
+type wireSeason struct {
+	Number       int    `json:"season_number"`
+	Name         string `json:"name"`
+	EpisodeCount int    `json:"episode_count"`
+	Availability string `json:"availability"`
+	Requested    bool   `json:"requested"`
+}
+
+type wireDetail struct {
+	wireResult
+	Seasons []wireSeason `json:"seasons"`
+}
+
+type wireRequest struct {
+	ID               string      `json:"id"`
+	UserID           string      `json:"requested_by_user_id"`
+	TMDBID           int         `json:"tmdb_id"`
+	MediaType        string      `json:"media_type"`
+	Title            string      `json:"title"`
+	Year             int         `json:"year"`
+	Seasons          []int       `json:"seasons"`
+	Status           string      `json:"status"`
+	Outcome          string      `json:"outcome"`
+	OutcomeReason    string      `json:"outcome_reason"`
+	LibraryContentID string      `json:"library_content_id"`
+	UpdatedAt        time.Time   `json:"updated_at"`
+	Wording          wireWording `json:"wording"`
+}
+
+type wirePage struct {
+	HasMore    bool   `json:"has_more"`
+	NextCursor string `json:"next_cursor"`
+}
+
+type wireRequests struct {
+	Items []wireRequest `json:"items"`
+	Page  wirePage      `json:"page"`
+}
+
+type wireItem struct {
+	ContentID       string    `json:"content_id"`
+	SeriesID        string    `json:"series_id"`
+	Type            string    `json:"type"`
+	Title           string    `json:"title"`
+	SeriesTitle     string    `json:"series_title"`
+	Year            int       `json:"year"`
+	PosterURL       string    `json:"poster_url"`
+	SeriesPosterURL string    `json:"series_poster_url"`
+	AddedAt         time.Time `json:"added_at"`
+}
+
+type wireItems struct {
+	Items []wireItem `json:"items"`
+}
+
+type wireUser struct {
+	ID       string `json:"id"`
+	Username string `json:"username"`
+	Role     string `json:"role"`
+	Enabled  bool   `json:"enabled"`
+}
+
+type wireUsers struct {
+	Items []wireUser `json:"items"`
+	Page  wirePage   `json:"page"`
+}
+
+type wireIdentity struct {
+	Issuer          string `json:"issuer"`
+	ExternalSubject string `json:"external_subject"`
+}
+
+type wireIdentities struct {
+	Items []wireIdentity `json:"items"`
+}
+
+type wireProfile struct {
+	ID        string `json:"id"`
+	IsPrimary bool   `json:"is_primary"`
+}
+
+type wireProfiles struct {
+	Items []wireProfile `json:"items"`
+}
+
+type wireKey struct {
+	ID     string `json:"id"`
+	UserID string `json:"user_id"`
+	Label  string `json:"label"`
+	Key    string `json:"key"`
+}
+
+type wireKeys struct {
+	Items []wireKey `json:"items"`
+	Page  wirePage  `json:"page"`
+}
+
+type wireProblem struct {
+	Title  string `json:"title"`
+	Detail string `json:"detail"`
+}
+
+func kindOf(mediaType string) core.Kind {
+	if mediaType == "tv" {
+		return core.KindShow
+	}
+	return core.KindMovie
+}
+
+func wireType(k core.Kind) string {
+	if k == core.KindShow {
+		return "tv"
+	}
+	return "movie"
+}
+
+func (w wireResult) toCore() core.SearchResult {
+	return core.SearchResult{
+		TMDBID: w.TMDBID, Kind: kindOf(w.MediaType), Name: w.Title, Year: w.Year,
+		Overview: w.Overview, PosterPath: w.PosterPath,
+		ContentID: core.ContentID(w.LibraryContentID), Availability: w.Availability,
+		Requestable: w.Request.Requestable, StateLabel: w.Request.Wording.Label,
+	}
+}
+
+func (w wireRequest) toCore() core.Request {
+	out := w.Outcome
+	if out == "" {
+		out = string(core.OutcomeActive)
+	}
+	return core.Request{
+		ID: w.ID, UserID: w.UserID, TMDBID: w.TMDBID, Kind: kindOf(w.MediaType),
+		Name: w.Title, Year: w.Year, Seasons: w.Seasons,
+		Status: core.RequestStatus(w.Status), Outcome: core.RequestOutcome(out),
+		OutcomeReason: w.OutcomeReason, Label: w.Wording.Label, Detail: w.Wording.Detail,
+		ContentID: core.ContentID(w.LibraryContentID), UpdatedAt: w.UpdatedAt,
+	}
+}
+
+func (w wireItem) toCore() core.NewItem {
+	it := core.NewItem{
+		ContentID: core.ContentID(w.ContentID), SeriesID: core.ContentID(w.SeriesID),
+		Kind: core.KindMovie, Name: w.Title, Year: w.Year, PosterURL: w.PosterURL, AddedAt: w.AddedAt,
+	}
+	if w.Type == "episode" || w.Type == "series" || w.Type == "show" || w.Type == "season" {
+		it.Kind = core.KindShow
+	}
+	if w.Type == "episode" {
+		if w.SeriesPosterURL != "" {
+			it.PosterURL = w.SeriesPosterURL
+		}
+		if w.SeriesTitle != "" {
+			it.Name = w.SeriesTitle
+		}
+	}
+	return it
+}
+
+// subjectOf is the part of "issuer|uuid" after the last bar, lowercased.
+func subjectOf(external string) string {
+	if i := strings.LastIndex(external, "|"); i >= 0 {
+		external = external[i+1:]
+	}
+	return strings.ToLower(external)
+}
