@@ -55,16 +55,25 @@ func (w *Watcher) Run(ctx context.Context) error {
 
 func state(r core.Request) string { return string(r.Status) + "/" + string(r.Outcome) }
 
-// classify returns the one event a change from prev to r deserves, if any.
+// classify returns the one event a change from prev ("status/outcome") to r
+// deserves, if any. Each event fires only on the edge into its state.
 func classify(prev string, r core.Request) (core.EventType, bool) {
+	ps, po, _ := strings.Cut(prev, "/")
 	switch {
 	case r.Outcome == core.OutcomeDeclined:
-		return core.EventRequestDeclined, true
+		if po != string(core.OutcomeDeclined) {
+			return core.EventRequestDeclined, true
+		}
+	case r.Outcome != core.OutcomeActive:
+		// cancelled and failed are not events
 	case r.Status == core.StatusCompleted:
-		return core.EventRequestReady, true
-	case r.Outcome == core.OutcomeActive && r.Status != core.StatusPending &&
-		strings.HasPrefix(prev, string(core.StatusPending)+"/"):
-		return core.EventRequestApproved, true
+		if ps != string(core.StatusCompleted) {
+			return core.EventRequestReady, true
+		}
+	case r.Status != core.StatusPending:
+		if ps == string(core.StatusPending) && po == string(core.OutcomeActive) {
+			return core.EventRequestApproved, true
+		}
 	}
 	return "", false
 }
@@ -72,7 +81,9 @@ func classify(prev string, r core.Request) (core.EventType, bool) {
 func (w *Watcher) poll(ctx context.Context) error {
 	reqs, err := w.admin.AllRequests(ctx)
 	if err != nil {
-		w.staff.Problem(ctx, "Silo", err)
+		if ctx.Err() == nil { // not a shutdown
+			w.staff.Problem(ctx, "Silo", err)
+		}
 		return err
 	}
 	var old map[string]string

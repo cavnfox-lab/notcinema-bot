@@ -185,3 +185,35 @@ func TestWatch_RunStopsOnCancel(t *testing.T) {
 		t.Fatal("Run did not stop")
 	}
 }
+
+func TestWatch_NoRepeatOnLaterMoves(t *testing.T) {
+	r := newRig(t)
+	r.poll(t,
+		req("d", core.StatusPending, core.OutcomeDeclined),
+		req("c", core.StatusCompleted, core.OutcomeActive),
+		req("a", core.StatusPending, core.OutcomeActive),
+		req("f", core.StatusPending, core.OutcomeActive))
+	// A declined request whose status moves, a completed one whose outcome moves.
+	if got := r.poll(t, req("d", core.StatusApproved, core.OutcomeDeclined), req("c", core.StatusCompleted, core.OutcomeCancelled),
+		req("a", core.StatusApproved, core.OutcomeActive), req("f", core.StatusCompleted, core.OutcomeFailed)); len(got) != 1 || got[0].Request.ID != "a" || got[0].Type != core.EventRequestApproved {
+		t.Fatalf("got %+v", got)
+	}
+	for _, st := range []core.RequestStatus{core.StatusQueued, core.StatusDownloading} {
+		if got := r.poll(t, req("a", st, core.OutcomeActive)); len(got) != 0 {
+			t.Fatalf("%s published %v", st, got)
+		}
+	}
+}
+
+func TestWatch_CtxCancelNoProblem(t *testing.T) {
+	r := newRig(t)
+	r.admin.SetErr("AllRequests", context.Canceled)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := r.w.poll(ctx); err == nil {
+		t.Fatal("want error")
+	}
+	if n := len(r.dc.CallsTo("Send")); n != 0 {
+		t.Fatalf("posts = %d", n)
+	}
+}
