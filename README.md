@@ -5,7 +5,7 @@ HolyArrs and never listens on a port.
 
 It lets members of the Discord server search and request movies and shows, tells them by DM
 when a request is approved, declined or ready to watch, keeps a dashboard of what was added
-and what is coming, and announces new titles. Each person's Discord account is matched to
+and what is coming, and announces new titles and each new season of a show. Each person's Discord account is matched to
 their NotCinema account through authentik; the bot makes a limited requests key for them and
 removes it when they unlink Discord.
 
@@ -52,7 +52,7 @@ Silo keys:
 - `SILO_BOT_KEY`: a key on an ordinary, non-admin account (`notcinema-bot`) with the scopes
   `requests` and `catalog:read`, used as the profile `SILO_BOT_PROFILE_ID`. `requests` serves `/search`
   for people who are not linked; `catalog:read` serves Recently added and the announcements
-  (`GET /api/v2/catalog`). Posters are presigned URLs fetched without a key.
+  (`GET /api/v2/catalog`: movies, and episodes folded into seasons). Posters are presigned URLs fetched without a key.
 
 Health check: `/notcinema-bot -health` exits 0 when the `gateway`, `silo` and `authentik`
 heartbeats in `<data dir>/health/` are fresh, else 1: under 5 minutes old for `gateway` and

@@ -64,5 +64,5 @@ Parts write `<data dir>/health/<part>` (unix seconds). `-health` requires `gatew
 | `internal/features/requests` | `/search`, `/request`, `/status` |
 | `internal/features/notify` | DMs on approved, declined and ready |
 | `internal/features/dashboard` | The dashboard message, every 15 min |
-| `internal/features/announce` | New-title announcements, every 5 min |
+| `internal/features/announce` | New-title and new-season announcements, every 5 min |
 | `internal/coretest` | In-memory fakes for tests |

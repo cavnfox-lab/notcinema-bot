@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.2
+
+- Recently added and announcements show new seasons of shows already in the library; one post
+  per season. Shows are read from episodes (`GET /api/v2/catalog?type=episode`, still scope
+  `catalog:read`), because a show's own date is when it first reached the library.
+- Recently added lists a show once, named by its newest season (`Severance · Season 2`); a
+  show whose newest season is 1 shows just its title.
+- Announcements: season 1 of a show the bot does not know is the new-title post; a later
+  season posts `**{Show}** — Season {N} is on NotCinema`. Several seasons of one show at once
+  make one post, weekly episodes of an announced season never post again, and specials are
+  ignored. The first check after upgrading learns the seasons it lists without posting them.
+
 ## 0.1.1
 
 Fixes found by checking the bot against the Silo the homelab runs.
