@@ -1,0 +1,159 @@
+package account
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/cavnfox-lab/notcinema-bot/internal/core"
+	"github.com/cavnfox-lab/notcinema-bot/internal/coretest"
+)
+
+type fakePeople struct {
+	person    core.Person
+	err       error
+	forgotten []string
+}
+
+func (f *fakePeople) Resolve(context.Context, string) (core.Person, core.Viewer, error) {
+	return f.person, core.Viewer{}, f.err
+}
+func (f *fakePeople) ByUser(string) (core.Person, bool) { return core.Person{}, false }
+func (f *fakePeople) Forget(_ context.Context, id string) error {
+	f.forgotten = append(f.forgotten, id)
+	return nil
+}
+
+type fakePrefs struct {
+	off     map[string]bool
+	removed []string
+}
+
+func (f *fakePrefs) AlertsOff(id string) bool { return f.off[id] }
+func (f *fakePrefs) SetAlerts(id string, on bool) error {
+	f.off[id] = !on
+	return nil
+}
+func (f *fakePrefs) Remove(id string) error {
+	delete(f.off, id)
+	f.removed = append(f.removed, id)
+	return nil
+}
+
+func setup(t *testing.T) (*Feature, *coretest.Fakes, *fakePeople, *fakePrefs) {
+	d, f := coretest.NewDeps(t)
+	pp := &fakePeople{person: core.Person{Name: "Ana"}}
+	pr := &fakePrefs{off: map[string]bool{}}
+	d.People, d.Prefs = pp, pr
+	feat := New(d)
+	if err := f.DC.Open(context.Background(), feat.Commands(), func(ctx context.Context, in *core.Interaction) error {
+		return feat.HandleComponent(ctx, in)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return feat, f, pp, pr
+}
+
+func lastRespond(t *testing.T, f *coretest.Fakes) (core.Message, bool) {
+	t.Helper()
+	c := f.DC.CallsTo("Respond")
+	if len(c) == 0 {
+		t.Fatal("no Respond")
+	}
+	a := c[len(c)-1].Args
+	return a[1].(core.Message), a[2].(bool)
+}
+
+func TestLink_Linked(t *testing.T) {
+	_, f, _, _ := setup(t)
+	if err := f.DC.Invoke(context.Background(), &core.Interaction{Command: "link", UserID: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	m, eph := lastRespond(t, f)
+	if m.Content != "You're linked as **Ana**." || !eph {
+		t.Fatalf("got %+v eph=%v", m, eph)
+	}
+}
+
+func TestLink_NotLinkedShowsButton(t *testing.T) {
+	_, f, pp, _ := setup(t)
+	pp.err = core.ErrNotLinked
+	_ = f.DC.Invoke(context.Background(), &core.Interaction{Command: "link", UserID: "1"})
+	m, eph := lastRespond(t, f)
+	if !eph || len(m.Rows) != 1 || m.Rows[0][0].URL != "https://notcinema.com/account" || m.Rows[0][0].Label != "Connect Discord" {
+		t.Fatalf("got %+v eph=%v", m, eph)
+	}
+}
+
+func TestAlerts_OffSaved(t *testing.T) {
+	_, f, _, pr := setup(t)
+	_ = f.DC.Invoke(context.Background(), &core.Interaction{Command: "alerts", UserID: "1", Options: map[string]string{"state": "off"}})
+	m, eph := lastRespond(t, f)
+	if m.Content != "DMs about your requests are off." || !eph || !pr.off["1"] {
+		t.Fatalf("got %+v eph=%v off=%v", m, eph, pr.off)
+	}
+	_ = f.DC.Invoke(context.Background(), &core.Interaction{Command: "alerts", UserID: "1", Options: map[string]string{"state": "on"}})
+	m, _ = lastRespond(t, f)
+	if m.Content != "DMs about your requests are on." || pr.off["1"] {
+		t.Fatalf("got %+v", m)
+	}
+}
+
+func TestAlerts_NeedsLink(t *testing.T) {
+	_, f, pp, pr := setup(t)
+	pp.err = core.ErrNotLinked
+	_ = f.DC.Invoke(context.Background(), &core.Interaction{Command: "alerts", UserID: "1", Options: map[string]string{"state": "off"}})
+	if len(pr.off) != 0 {
+		t.Fatal("saved for unlinked person")
+	}
+	m, _ := lastRespond(t, f)
+	if !strings.HasPrefix(m.Content, "Connect Discord") {
+		t.Fatalf("got %q", m.Content)
+	}
+}
+
+func TestAlerts_BadState(t *testing.T) {
+	_, f, _, pr := setup(t)
+	_ = f.DC.Invoke(context.Background(), &core.Interaction{Command: "alerts", UserID: "1", Options: map[string]string{"state": "maybe"}})
+	if len(pr.off) != 0 {
+		t.Fatal("saved on bad state")
+	}
+	if _, eph := lastRespond(t, f); !eph {
+		t.Fatal("not ephemeral")
+	}
+}
+
+func TestPrivacy_ForgetRemovesAll(t *testing.T) {
+	_, f, pp, pr := setup(t)
+	_ = f.DC.Invoke(context.Background(), &core.Interaction{Command: "privacy", UserID: "1"})
+	m, eph := lastRespond(t, f)
+	if !eph || m.Content != "NotCinema keeps your Discord id, whether DMs are on, and a key that lets it make requests as you. Forget me removes all of it." {
+		t.Fatalf("got %+v", m)
+	}
+	b := m.Rows[0][0]
+	if b.Label != "Forget me" || b.CustomID != "account:forget" || b.Style != core.ButtonDanger {
+		t.Fatalf("button %+v", b)
+	}
+	if err := f.DC.Press(context.Background(), &core.Interaction{CustomID: "account:forget", UserID: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(pp.forgotten) != 1 || pp.forgotten[0] != "1" || len(pr.removed) != 1 || pr.removed[0] != "1" {
+		t.Fatalf("forgotten=%v removed=%v", pp.forgotten, pr.removed)
+	}
+	u := f.DC.CallsTo("Update")
+	if len(u) != 1 {
+		t.Fatalf("updates %d", len(u))
+	}
+	um := u[0].Args[1].(core.Message)
+	if um.Content != "Done. Connect Discord again any time to use the bot." || len(um.Rows) != 0 {
+		t.Fatalf("got %+v", um)
+	}
+}
+
+func TestPrivacy_ForgetFailure(t *testing.T) {
+	_, f, _, _ := setup(t)
+	// Unknown custom id is an error, not a silent success.
+	if err := f.DC.Press(context.Background(), &core.Interaction{CustomID: "account:nope", UserID: "1"}); err == nil {
+		t.Fatal("want error")
+	}
+}
