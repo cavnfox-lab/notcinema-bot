@@ -465,6 +465,20 @@ func (f *FakeSiloAdmin) AddKey(k core.BotKey) {
 	f.keys = append(f.keys, k)
 }
 
+// RevokeKey removes key id the way an admin does in Silo's own UI, without
+// recording a DeleteKey call.
+func (f *FakeSiloAdmin) RevokeKey(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []core.BotKey
+	for _, k := range f.keys {
+		if k.ID != id {
+			out = append(out, k)
+		}
+	}
+	f.keys = out
+}
+
 // Relabel changes the label of key id.
 func (f *FakeSiloAdmin) Relabel(id, label string) {
 	f.mu.Lock()

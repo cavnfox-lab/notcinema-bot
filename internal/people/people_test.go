@@ -656,6 +656,85 @@ func TestReconcile_AccountGoneSiloHasNoKeys(t *testing.T) {
 	r.wantPosts(t, "Made a Discord key for alice.", "Removed the Discord key for alice (account gone).")
 }
 
+// R11: a key revoked in Silo's admin UI (or lost in a restore) stops being
+// handed out. Reconcile drops the record without deleting anything, tells
+// staff, and the next Resolve makes a fresh key.
+func TestReconcile_KeyGoneFromSilo(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if _, _, err := r.book.Resolve(ctx, "d-alice"); err != nil {
+		t.Fatal(err)
+	}
+	r.silo.RevokeKey("key-1")
+	r.clock.Add(time.Minute)
+	if err := r.book.reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.deleted(); len(got) != 0 {
+		t.Fatalf("deleted %v: there was nothing to delete", got)
+	}
+	if doc := r.keysDoc(t); strings.Contains(doc, "u-alice") {
+		t.Fatalf("keys.json still holds alice: %s", doc)
+	}
+	r.wantPosts(t, "Made a Discord key for alice.", "Removed the Discord key for alice (gone from Silo).")
+	_, v, err := r.book.Resolve(ctx, "d-alice")
+	if err != nil || v.Key != coretest.FakeSecret("key-2") {
+		t.Fatalf("next Resolve: %v, key %v", err, v.Key == coretest.FakeSecret("key-1"))
+	}
+}
+
+// Keys Silo still lists are kept, and a failed key read keeps the record.
+func TestReconcile_KeyCheckKeepsListedAndUnread(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if _, _, err := r.book.Resolve(ctx, "d-alice"); err != nil {
+		t.Fatal(err)
+	}
+	r.clock.Add(time.Minute)
+	if err := r.book.reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.silo.RevokeKey("key-1")
+	r.silo.SetErr("KeysOf", core.ErrUnavailable)
+	r.clock.Add(time.Minute)
+	if err := r.book.reconcile(ctx); err == nil {
+		t.Fatal("a failed key read returned nil")
+	}
+	if doc := r.keysDoc(t); !strings.Contains(doc, `"u-alice"`) {
+		t.Fatalf("dropped alice on a failed read: %s", doc)
+	}
+	if p := r.problems(t); len(p) != 1 || !strings.HasPrefix(p[0], "Discord keys is failing: ") {
+		t.Fatalf("problems %q", p)
+	}
+	if got := r.deleted(); len(got) != 0 {
+		t.Fatalf("deleted %v", got)
+	}
+}
+
+// Every stored key gone at once (a Silo restore) is dropped in one pass:
+// nothing is deleted in Silo, so the mass-removal hold does not apply.
+func TestReconcile_AllKeysGoneNotHeld(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if _, _, err := r.book.Resolve(ctx, "d-alice"); err != nil {
+		t.Fatal(err)
+	}
+	r.addPeople(t, "dave", "eve", "frank")
+	for _, k := range r.silo.Keys("") {
+		r.silo.RevokeKey(k.ID)
+	}
+	r.clock.Add(time.Minute)
+	if err := r.book.reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if doc := r.keysDoc(t); strings.Contains(doc, "u-") {
+		t.Fatalf("records left: %s", doc)
+	}
+	if got := r.deleted(); len(got) != 0 {
+		t.Fatalf("deleted %v", got)
+	}
+}
+
 // addPeople links ordinary accounts u-{name} to d-{name} and makes their keys.
 func (r *rig) addPeople(t *testing.T, names ...string) {
 	t.Helper()

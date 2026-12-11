@@ -22,6 +22,7 @@ const (
 	reasonForgotten = "asked to be forgotten"
 	reasonLeftOver  = "left over"
 	reasonUnsaved   = "could not save it"
+	reasonVanished  = "gone from Silo"
 )
 
 // errNotOurs means Silo lists the key with a label other than the bot's, so
@@ -236,20 +237,95 @@ func (b *Book) reconcile(ctx context.Context) error {
 	if err := b.refreshIfOlder(ctx, missEvery); err != nil {
 		return err
 	}
+	var errs []error
 	todo, source, err := b.decide()
 	if err != nil {
 		b.log.Warn("reconcile deleted nothing", "err", err)
 		b.staff.Problem(context.WithoutCancel(ctx), source, err)
-		return err
+		errs = append(errs, err)
 	}
-
-	var errs []error
 	for _, d := range todo {
 		if err := b.drop(ctx, d.userID, d.keyID, d.reason); err != nil {
 			errs = append(errs, err)
 		}
 	}
+	// A key Silo no longer has is useless whatever the other reads say, and
+	// dropping it deletes nothing, so this runs even when decide held back.
+	if err := b.dropVanished(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+// dropVanished drops each stored key that Silo no longer lists for its
+// account: revoked in Silo's admin UI, or lost in a database restore
+// (ledger R11). Every call with such a key gets 401, so the person would
+// see the generic failure forever. The next Resolve makes a fresh key.
+//
+// Only accounts in the last Silo read are checked; a gone account is
+// decide's. The mass-removal hold does not apply: nothing is deleted in
+// Silo, so a wrong drop costs one new key, and the mint's left-over sweep
+// then deletes the old one if Silo did still have it.
+func (b *Book) dropVanished(ctx context.Context) error {
+	type held struct{ userID, keyID string }
+	b.mu.Lock()
+	var check []held
+	for userID, rec := range b.keys {
+		if _, ok := b.byUser[userID]; ok {
+			check = append(check, held{userID, rec.KeyID})
+		}
+	}
+	b.mu.Unlock()
+	sort.Slice(check, func(i, j int) bool { return check[i].userID < check[j].userID })
+	var errs []error
+	for _, h := range check {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := b.dropIfVanished(ctx, h.userID, h.keyID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// dropIfVanished reads userID's keys under the person's lock, so a mint
+// cannot race it, and drops the stored record when Silo does not list
+// keyID. It never deletes anything in Silo.
+func (b *Book) dropIfVanished(ctx context.Context, userID, keyID string) error {
+	unlock, err := b.lockUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	rec, ok := b.stored(userID)
+	if !ok || rec.KeyID != keyID {
+		return nil
+	}
+	name := b.nameOf(userID, rec)
+	keys, err := b.admin.KeysOf(ctx, userID)
+	if errors.Is(err, core.ErrNotFound) {
+		return nil // the account itself is gone: decide removes it
+	}
+	if err != nil {
+		return b.keyFailure(ctx, "list the keys of "+name, err)
+	}
+	for _, k := range keys {
+		if k.ID == keyID {
+			return nil
+		}
+	}
+
+	b.mu.Lock()
+	delete(b.keys, userID)
+	serr := b.saveLocked()
+	b.mu.Unlock()
+	b.log.Info("dropped a Discord key Silo no longer has", "user", userID, "name", name)
+	b.staff.Post(context.WithoutCancel(ctx), removedText(name, reasonVanished))
+	if serr != nil {
+		return b.keyFailure(ctx, "save the key book", serr)
+	}
+	return nil
 }
 
 // massRemoval reports whether removing n of total keys in one pass is too
