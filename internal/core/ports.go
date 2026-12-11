@@ -82,6 +82,10 @@ type Discord interface {
 	Defer(ctx context.Context, in *Interaction, ephemeral bool) error
 	FollowUp(ctx context.Context, in *Interaction, m Message, ephemeral bool) error
 	Update(ctx context.Context, in *Interaction, m Message) error
+	// DeferUpdate acknowledges a button or menu press within 3 seconds; the
+	// next Update on the same interaction edits the message the press came
+	// from. Likewise, Respond after Defer fills in the deferred reply.
+	DeferUpdate(ctx context.Context, in *Interaction) error
 }
 
 // Message is a Discord message in the bot's own terms.

@@ -228,6 +228,27 @@ func toUpdateResponse(m core.Message) *discordgo.InteractionResponse {
 	}
 }
 
+func toDeferUpdateResponse() *discordgo.InteractionResponse {
+	return &discordgo.InteractionResponse{Type: discordgo.InteractionResponseDeferredMessageUpdate}
+}
+
+// toWebhookEdit maps a message to an edit of the original reply. Like
+// toEdit it replaces everything.
+func toWebhookEdit(m core.Message) *discordgo.WebhookEdit {
+	content := m.Content
+	embeds := toEmbeds(m.Embeds)
+	components := messageComponents(m)
+	keep := []*discordgo.MessageAttachment{}
+	return &discordgo.WebhookEdit{
+		Content:         &content,
+		Embeds:          &embeds,
+		Components:      &components,
+		Attachments:     &keep,
+		Files:           toFiles(m.Files),
+		AllowedMentions: allowedMentions(),
+	}
+}
+
 // toFollowUp maps a message to a follow-up after Defer.
 func toFollowUp(m core.Message, ephemeral bool) *discordgo.WebhookParams {
 	return &discordgo.WebhookParams{

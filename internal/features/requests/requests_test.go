@@ -13,10 +13,9 @@ import (
 )
 
 var (
-	botV  = core.Viewer{Key: "bot", ProfileID: "p0"}
-	anaV  = core.Viewer{Key: "ana", ProfileID: "p1"}
-	ctx   = context.Background()
-	rendr []core.Message // every message the tests rendered
+	botV = core.Viewer{Key: "bot", ProfileID: "p0"}
+	anaV = core.Viewer{Key: "ana", ProfileID: "p1"}
+	ctx  = context.Background()
 )
 
 type siloCall struct {
@@ -34,9 +33,13 @@ type fakeSilo struct {
 	created core.Request
 	createE error
 	mine    []core.Request
+	check   func()
 }
 
 func (s *fakeSilo) rec(m string, v core.Viewer, a any) {
+	if s.check != nil {
+		s.check()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, siloCall{m, v, a})
@@ -69,9 +72,15 @@ func (s *fakeSilo) Image(context.Context, core.Viewer, string) ([]byte, string, 
 	return nil, "", nil
 }
 
-type fakePeople struct{ err error }
+type fakePeople struct {
+	err   error
+	check func()
+}
 
 func (p *fakePeople) Resolve(_ context.Context, id string) (core.Person, core.Viewer, error) {
+	if p.check != nil {
+		p.check()
+	}
 	if p.err != nil {
 		return core.Person{}, core.Viewer{}, p.err
 	}
@@ -93,6 +102,25 @@ func setup(t *testing.T) (*Feature, *coretest.Fakes, *fakeSilo, *fakePeople) {
 	s := &fakeSilo{}
 	p := &fakePeople{}
 	d.Silo, d.People, d.Staff, d.Bot = s, p, fakeStaff{}, botV
+	// Every Resolve and Silo call must come after the interaction was
+	// acknowledged, or a slow call passes Discord's 3 s deadline.
+	acked := func() {
+		if len(f.DC.CallsTo("Defer"))+len(f.DC.CallsTo("DeferUpdate")) == 0 {
+			t.Error("Resolve or Silo called before Defer/DeferUpdate")
+		}
+	}
+	s.check, p.check = acked, acked
+	// No reply in any test may carry HolyArrs or .lan wording.
+	t.Cleanup(func() {
+		for _, c := range f.DC.Calls() {
+			switch c.Method {
+			case "Respond", "Update", "FollowUp":
+				if leak := leakIn(c.Args[1].(core.Message)); leak != "" {
+					t.Errorf("%s leaks: %q", c.Method, leak)
+				}
+			}
+		}
+	})
 	feat := New(d)
 	if err := f.DC.Open(ctx, feat.Commands(), func(ctx context.Context, in *core.Interaction) error {
 		return feat.HandleComponent(ctx, in)
@@ -119,7 +147,6 @@ func last(t *testing.T, f *coretest.Fakes) (core.Message, bool) {
 	if n < 0 {
 		t.Fatal("no reply")
 	}
-	rendr = append(rendr, best)
 	return best, eph
 }
 
@@ -141,7 +168,7 @@ func flat(m core.Message) []core.Button {
 
 func find(m core.Message, label string) (core.Button, bool) {
 	for _, b := range flat(m) {
-		if b.Label == label {
+		if b.Label == label || strings.HasPrefix(b.Label, label+" ") {
 			return b, true
 		}
 	}
@@ -421,35 +448,125 @@ func TestStatus_Lines(t *testing.T) {
 	}
 }
 
-func TestCopy_NoHolyArrs(t *testing.T) {
-	// Run after the other tests have rendered their replies (same package,
-	// file order), plus a few more with hostile wording.
-	_, f, s, _ := setup(t)
-	s.createE = core.Refused{Message: "HolyArrs said no at holyarrs.lan"}
-	s.detail = core.SearchResult{TMDBID: 5, Kind: core.KindMovie, Name: "Heat", Requestable: true}
-	_ = press(f, "1", "requests:go:movie:5")
-	last(t, f)
-	if len(rendr) == 0 {
-		t.Fatal("nothing rendered")
+// leakIn returns every user-visible string of m, or "" when none names
+// HolyArrs or a .lan host.
+func leakIn(m core.Message) string {
+	var all strings.Builder
+	all.WriteString(m.Content)
+	for _, e := range m.Embeds {
+		all.WriteString(e.Title + e.Description + e.URL + e.Footer + e.Thumbnail)
 	}
-	for _, m := range rendr {
-		var all strings.Builder
-		all.WriteString(m.Content)
-		for _, e := range m.Embeds {
-			all.WriteString(e.Title + e.Description + e.URL + e.Footer + e.Thumbnail)
+	for _, b := range flat(m) {
+		all.WriteString(b.Label + b.URL + b.CustomID)
+	}
+	if m.Select != nil {
+		all.WriteString(m.Select.Placeholder + m.Select.CustomID)
+		for _, o := range m.Select.Options {
+			all.WriteString(o.Label + o.Value)
 		}
-		for _, b := range flat(m) {
-			all.WriteString(b.Label + b.URL + b.CustomID)
+	}
+	low := strings.ToLower(all.String())
+	if strings.Contains(low, "holyarrs") || strings.Contains(low, ".lan") {
+		return all.String()
+	}
+	return ""
+}
+
+func TestCopy_NoHolyArrs(t *testing.T) {
+	const bad1, bad2 = "HolyArrs answered HTTP 500", "x.lan"
+	_, f, s, _ := setup(t)
+	s.results = []core.SearchResult{{TMDBID: 5, Kind: core.KindMovie, Name: "Heat", Requestable: true, StateLabel: bad1}}
+	s.detail = core.SearchResult{TMDBID: 5, Kind: core.KindMovie, Name: "Heat", Requestable: true}
+	s.mine = []core.Request{{Name: "Heat", Label: bad1, Detail: "ok"}, {Name: "Lost", Label: "Queued", Detail: bad2}, {Name: "Up", Label: bad2, Detail: bad1}}
+	s.created = core.Request{Name: "Heat", Label: bad1}
+	_ = slash(f, "1", "search", "query", "heat")
+	m, _ := last(t, f)
+	if m.Embeds[0].Footer != "" {
+		t.Fatalf("footer %q", m.Embeds[0].Footer)
+	}
+	_ = f.DC.Invoke(ctx, &core.Interaction{Command: "status", UserID: "1"})
+	if m, _ := last(t, f); m.Content != "**Heat** · ok\n**Lost** · Queued\n**Up**" {
+		t.Fatalf("%q", m.Content)
+	}
+	_ = press(f, "1", "requests:go:movie:5")
+	if m, _ := last(t, f); m.Content != "Requested **Heat**." {
+		t.Fatalf("%q", m.Content)
+	}
+	s.createE = core.Refused{Message: "HolyArrs said no at holyarrs.lan"}
+	_ = press(f, "1", "requests:go:movie:5")
+	if m, _ := last(t, f); m.Content != core.GenericFailure {
+		t.Fatalf("%q", m.Content)
+	}
+}
+
+func TestSearch_ButtonsNameTheirTitle(t *testing.T) {
+	_, f, s, _ := setup(t)
+	s.results = []core.SearchResult{
+		{TMDBID: 1, Kind: core.KindMovie, Name: "Requested One", Year: 2001}, // nothing to do
+		{TMDBID: 2, Kind: core.KindMovie, Name: "In Library", Year: 2002, ContentID: "c2"},
+		{TMDBID: 3, Kind: core.KindShow, Name: "Wanted", Requestable: true},
+		{TMDBID: 4, Kind: core.KindMovie, Name: strings.Repeat("L", 200), Year: 2004, Requestable: true},
+	}
+	if err := slash(f, "1", "search", "query", "x"); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := last(t, f)
+	var labels []string
+	for _, b := range flat(m) {
+		labels = append(labels, b.Label)
+		if len([]rune(b.Label)) > 80 {
+			t.Errorf("label over 80: %d", len([]rune(b.Label)))
 		}
-		if m.Select != nil {
-			all.WriteString(m.Select.Placeholder + m.Select.CustomID)
-			for _, o := range m.Select.Options {
-				all.WriteString(o.Label + o.Value)
-			}
+	}
+	want := []string{"Watch In Library (2002)", "Request Wanted"}
+	if len(labels) != 3 || labels[0] != want[0] || labels[1] != want[1] || !strings.HasPrefix(labels[2], "Request LLL") {
+		t.Fatalf("labels %q", labels)
+	}
+}
+
+func TestRequest_Robustness(t *testing.T) {
+	_, f, s, _ := setup(t)
+	_ = press(f, "1", "requests:pick:movie:2147483648")
+	_ = press(f, "1", "requests:pick:movie:99999999999999999999")
+	if len(s.all()) != 0 {
+		t.Fatalf("Silo called: %+v", s.all())
+	}
+	s.detail = core.SearchResult{TMDBID: 7, Kind: core.KindShow, Name: "Dup", Requestable: true}
+	s.seasons = []core.Season{{Number: 2, Availability: "missing"}, {Number: 2, Availability: "missing"}, {Number: 3, Availability: "missing"}}
+	_ = press(f, "1", "requests:pick:show:7")
+	m, _ := last(t, f)
+	if len(m.Select.Options) != 2 || m.Select.Max != 2 {
+		t.Fatalf("%+v", m.Select)
+	}
+}
+
+func TestStatus_ClipsToDiscordLimit(t *testing.T) {
+	_, f, s, _ := setup(t)
+	for i := 0; i < 10; i++ {
+		s.mine = append(s.mine, core.Request{Name: strings.Repeat("n", 300), Label: "Queued"})
+	}
+	_ = f.DC.Invoke(ctx, &core.Interaction{Command: "status", UserID: "1"})
+	m, _ := last(t, f)
+	if n := len([]rune(m.Content)); n > 2000 || n == 0 || strings.Count(m.Content, "\n") != 5 {
+		t.Fatalf("len %d lines %d", n, strings.Count(m.Content, "\n")+1)
+	}
+}
+
+func TestDefer_BeforeWork(t *testing.T) {
+	_, f, _, _ := setup(t)
+	_ = slash(f, "1", "search", "query", "x")
+	_ = slash(f, "1", "request", "title", "x")
+	_ = f.DC.Invoke(ctx, &core.Interaction{Command: "status", UserID: "1"})
+	if n := len(f.DC.CallsTo("Defer")); n != 3 {
+		t.Fatalf("Defer calls %d", n)
+	}
+	for _, c := range f.DC.CallsTo("Defer") {
+		if !c.Args[1].(bool) {
+			t.Fatal("defer must be ephemeral like the reply")
 		}
-		low := strings.ToLower(all.String())
-		if strings.Contains(low, "holyarrs") || strings.Contains(low, ".lan") {
-			t.Fatalf("leak: %q", all.String())
-		}
+	}
+	_ = press(f, "1", "requests:pick:movie:5")
+	if n := len(f.DC.CallsTo("DeferUpdate")); n != 1 {
+		t.Fatalf("DeferUpdate calls %d", n)
 	}
 }

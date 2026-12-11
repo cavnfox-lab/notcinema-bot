@@ -53,9 +53,54 @@ type Gateway struct {
 	router   core.InteractionHandler
 	unhandle func()
 
+	// ix answers interactions; the session, replaced in tests.
+	ix interactor
+	// acked remembers interactions answered with a deferral, so the next
+	// answer edits the original reply instead of being a second first answer.
+	acked map[string]ack
+
 	// notify tells the caller something failed; replaced in tests.
 	notify func(in *core.Interaction, text string)
 	wg     sync.WaitGroup
+}
+
+// interactor is the part of the session that answers interactions.
+type interactor interface {
+	InteractionRespond(i *discordgo.Interaction, r *discordgo.InteractionResponse, o ...discordgo.RequestOption) error
+	InteractionResponseEdit(i *discordgo.Interaction, e *discordgo.WebhookEdit, o ...discordgo.RequestOption) (*discordgo.Message, error)
+	FollowupMessageCreate(i *discordgo.Interaction, wait bool, p *discordgo.WebhookParams, o ...discordgo.RequestOption) (*discordgo.Message, error)
+}
+
+type ack struct {
+	at time.Time
+}
+
+// ackTTL is how long a deferral is remembered: Discord's 15 minute window.
+const ackTTL = 15 * time.Minute
+
+// markAcked records a deferral and forgets old ones.
+func (g *Gateway) markAcked(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	for k, a := range g.acked {
+		if now.Sub(a.at) > ackTTL {
+			delete(g.acked, k)
+		}
+	}
+	if g.acked == nil {
+		g.acked = map[string]ack{}
+	}
+	g.acked[id] = ack{at: now}
+}
+
+// takeAcked reports whether id was deferred, and forgets it.
+func (g *Gateway) takeAcked(id string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, ok := g.acked[id]
+	delete(g.acked, id)
+	return ok
 }
 
 // New builds the adapter. It does not connect; Open does.
@@ -79,7 +124,7 @@ func New(token, guildID, adminRoleID string, log *slog.Logger) (*Gateway, error)
 	}
 	// Slash commands and buttons arrive without any privileged intent.
 	s.Identify.Intents = discordgo.IntentsGuilds
-	g := &Gateway{token: token, guildID: guildID, adminRoleID: adminRoleID, log: log, s: s}
+	g := &Gateway{token: token, guildID: guildID, adminRoleID: adminRoleID, log: log, s: s, ix: s}
 	g.notify = g.notifyFailure
 	return g, nil
 }
@@ -363,7 +408,12 @@ func (g *Gateway) Respond(ctx context.Context, in *core.Interaction, m core.Mess
 	if err != nil {
 		return err
 	}
-	return mapError("respond", g.s.InteractionRespond(di, toResponse(m, ephemeral), discordgo.WithContext(ctx)))
+	if g.takeAcked(in.ID) {
+		// Deferred earlier: the answer replaces the "thinking" message.
+		_, err := g.ix.InteractionResponseEdit(di, toWebhookEdit(m), discordgo.WithContext(ctx))
+		return mapError("respond", err)
+	}
+	return mapError("respond", g.ix.InteractionRespond(di, toResponse(m, ephemeral), discordgo.WithContext(ctx)))
 }
 
 func (g *Gateway) Defer(ctx context.Context, in *core.Interaction, ephemeral bool) error {
@@ -371,7 +421,25 @@ func (g *Gateway) Defer(ctx context.Context, in *core.Interaction, ephemeral boo
 	if err != nil {
 		return err
 	}
-	return mapError("defer", g.s.InteractionRespond(di, toDeferResponse(ephemeral), discordgo.WithContext(ctx)))
+	if err := mapError("defer", g.ix.InteractionRespond(di, toDeferResponse(ephemeral), discordgo.WithContext(ctx))); err != nil {
+		return err
+	}
+	g.markAcked(in.ID)
+	return nil
+}
+
+// DeferUpdate acknowledges a button or menu press; the next Update edits the
+// message it sits on.
+func (g *Gateway) DeferUpdate(ctx context.Context, in *core.Interaction) error {
+	di, err := g.interaction(in)
+	if err != nil {
+		return err
+	}
+	if err := mapError("defer update", g.ix.InteractionRespond(di, toDeferUpdateResponse(), discordgo.WithContext(ctx))); err != nil {
+		return err
+	}
+	g.markAcked(in.ID)
+	return nil
 }
 
 func (g *Gateway) FollowUp(ctx context.Context, in *core.Interaction, m core.Message, ephemeral bool) error {
@@ -382,7 +450,7 @@ func (g *Gateway) FollowUp(ctx context.Context, in *core.Interaction, m core.Mes
 	if di.AppID == "" {
 		return errors.New("discord: follow-up before Open")
 	}
-	_, err = g.s.FollowupMessageCreate(di, true, toFollowUp(m, ephemeral), discordgo.WithContext(ctx))
+	_, err = g.ix.FollowupMessageCreate(di, true, toFollowUp(m, ephemeral), discordgo.WithContext(ctx))
 	return mapError("follow up", err)
 }
 
@@ -391,5 +459,9 @@ func (g *Gateway) Update(ctx context.Context, in *core.Interaction, m core.Messa
 	if err != nil {
 		return err
 	}
-	return mapError("update", g.s.InteractionRespond(di, toUpdateResponse(m), discordgo.WithContext(ctx)))
+	if g.takeAcked(in.ID) {
+		_, err := g.ix.InteractionResponseEdit(di, toWebhookEdit(m), discordgo.WithContext(ctx))
+		return mapError("update", err)
+	}
+	return mapError("update", g.ix.InteractionRespond(di, toUpdateResponse(m), discordgo.WithContext(ctx)))
 }

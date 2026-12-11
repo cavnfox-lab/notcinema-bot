@@ -63,6 +63,9 @@ func (f *Feature) search(ctx context.Context, in *core.Interaction) error {
 	if !ok {
 		return f.reply(ctx, in, core.Message{Content: badQueryMsg})
 	}
+	if err := f.d.DC.Defer(ctx, in, true); err != nil {
+		return err
+	}
 	v := f.d.Bot
 	_, pv, err := f.d.People.Resolve(ctx, in.UserID)
 	switch {
@@ -90,6 +93,9 @@ func (f *Feature) request(ctx context.Context, in *core.Interaction) error {
 	if !ok {
 		return f.reply(ctx, in, core.Message{Content: badQueryMsg})
 	}
+	if err := f.d.DC.Defer(ctx, in, true); err != nil {
+		return err
+	}
 	_, v, err := f.d.People.Resolve(ctx, in.UserID)
 	if err != nil {
 		return f.fail(ctx, in, err)
@@ -98,6 +104,9 @@ func (f *Feature) request(ctx context.Context, in *core.Interaction) error {
 }
 
 func (f *Feature) status(ctx context.Context, in *core.Interaction) error {
+	if err := f.d.DC.Defer(ctx, in, true); err != nil {
+		return err
+	}
 	_, v, err := f.d.People.Resolve(ctx, in.UserID)
 	if err != nil {
 		return f.fail(ctx, in, err)
@@ -111,13 +120,15 @@ func (f *Feature) status(ctx context.Context, in *core.Interaction) error {
 	}
 	lines := make([]string, 0, len(rs))
 	for _, r := range rs {
-		l := "**" + r.Name + "** · " + r.Label
-		if r.Detail != "" {
-			l += " · " + r.Detail
+		l := "**" + r.Name + "**"
+		for _, part := range []string{core.Clean(r.Label), core.Clean(r.Detail)} {
+			if part != "" {
+				l += " · " + part
+			}
 		}
 		lines = append(lines, l)
 	}
-	return f.reply(ctx, in, core.Message{Content: strings.Join(lines, "\n")})
+	return f.reply(ctx, in, core.Message{Content: clipLines(lines, maxContent)})
 }
 
 // HandleComponent handles the Request button, the season menu and the
@@ -150,12 +161,15 @@ func (f *Feature) HandleComponent(ctx context.Context, in *core.Interaction) err
 func alreadyThere(content core.ContentID) core.Message {
 	m := core.Message{Content: "Already on NotCinema."}
 	if content != "" {
-		m.Rows = [][]core.Button{{watchButton(content)}}
+		m.Rows = [][]core.Button{{watchButton("Watch", content, "")}}
 	}
 	return m
 }
 
 func (f *Feature) pick(ctx context.Context, in *core.Interaction, k core.Kind, id int) error {
+	if err := f.d.DC.DeferUpdate(ctx, in); err != nil {
+		return err
+	}
 	_, v, err := f.d.People.Resolve(ctx, in.UserID)
 	if err != nil {
 		return f.fail(ctx, in, err)
@@ -188,6 +202,9 @@ func (f *Feature) pick(ctx context.Context, in *core.Interaction, k core.Kind, i
 
 // create validates what was chosen against Silo's fresh detail, then asks.
 func (f *Feature) create(ctx context.Context, in *core.Interaction, k core.Kind, id int, values []string) error {
+	if err := f.d.DC.DeferUpdate(ctx, in); err != nil {
+		return err
+	}
 	_, v, err := f.d.People.Resolve(ctx, in.UserID)
 	if err != nil {
 		return f.fail(ctx, in, err)
@@ -226,7 +243,7 @@ func (f *Feature) create(ctx context.Context, in *core.Interaction, k core.Kind,
 		name = r.Name
 	}
 	return f.answer(ctx, in, core.Message{
-		Content: strings.TrimSpace("Requested **" + name + "**. " + got.Label),
+		Content: strings.TrimSpace("Requested **" + name + "**. " + core.Clean(got.Label)),
 		Rows:    [][]core.Button{{requestsButton()}},
 	})
 }

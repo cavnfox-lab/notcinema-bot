@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cavnfox-lab/notcinema-bot/internal/core"
 )
@@ -14,12 +15,17 @@ const (
 	maxResults  = 5
 	maxSeasons  = 25
 	maxQuery    = 100
+	maxLabel    = 80
+	maxContent  = 2000
+	maxTMDB     = 2147483647
 	prefix      = "requests:"
 	badQueryMsg = "Type a movie or show name (up to 100 characters)."
 )
 
-func watchButton(id core.ContentID) core.Button {
-	return core.Button{Label: "Watch", URL: siteURL + "/item/" + string(id), Style: core.ButtonLink}
+// watchButton and the Request button name their title, so a button never
+// reads as belonging to another result. Labels stop at Discord's 80.
+func watchButton(verb string, id core.ContentID, title string) core.Button {
+	return core.Button{Label: truncate(strings.TrimSpace(verb+" "+title), maxLabel), URL: siteURL + "/item/" + string(id), Style: core.ButtonLink}
 }
 
 func requestsButton() core.Button {
@@ -57,7 +63,7 @@ func parseKind(s string) (core.Kind, bool) {
 // parseTMDB accepts a positive decimal id and nothing else.
 func parseTMDB(s string) (int, bool) {
 	n, err := strconv.Atoi(s)
-	if err != nil || n <= 0 || strconv.Itoa(n) != s {
+	if err != nil || n <= 0 || n > maxTMDB || strconv.Itoa(n) != s {
 		return 0, false
 	}
 	return n, true
@@ -79,18 +85,18 @@ func resultsMessage(rs []core.SearchResult) core.Message {
 	rs = rs[:min(len(rs), maxResults)]
 	var m core.Message
 	for _, r := range rs {
-		e := core.Embed{Title: truncate(titleOf(r), 256), Description: truncate(r.Overview, 250), Footer: r.StateLabel}
+		e := core.Embed{Title: truncate(titleOf(r), 256), Description: truncate(r.Overview, 250), Footer: core.Clean(r.StateLabel)}
 		if r.PosterPath != "" {
 			e.Thumbnail = posterBase + r.PosterPath
 		}
 		m.Embeds = append(m.Embeds, e)
 		var row []core.Button
 		if r.ContentID != "" {
-			row = append(row, watchButton(r.ContentID))
+			row = append(row, watchButton("Watch", r.ContentID, titleOf(r)))
 		}
 		if r.Requestable {
 			if _, ok := parseKind(string(r.Kind)); ok && r.TMDBID > 0 {
-				row = append(row, core.Button{Label: "Request", CustomID: pickID(r.Kind, r.TMDBID), Style: core.ButtonPrimary})
+				row = append(row, core.Button{Label: truncate("Request "+titleOf(r), maxLabel), CustomID: pickID(r.Kind, r.TMDBID), Style: core.ButtonPrimary})
 			}
 		}
 		m.Rows = append(m.Rows, row)
@@ -101,8 +107,10 @@ func resultsMessage(rs []core.SearchResult) core.Message {
 // missingSeasons are the seasons a person can still ask for.
 func missingSeasons(ss []core.Season) []core.Season {
 	var out []core.Season
+	seen := map[int]bool{}
 	for _, s := range ss {
-		if s.Availability != "available" && !s.Requested {
+		if s.Availability != "available" && !s.Requested && !seen[s.Number] {
+			seen[s.Number] = true
 			out = append(out, s)
 		}
 	}
@@ -123,4 +131,24 @@ func seasonMenu(r core.SearchResult, missing []core.Season) core.Message {
 		sel.Options = append(sel.Options, core.SelectOption{Label: truncate(label, 100), Value: strconv.Itoa(s.Number)})
 	}
 	return core.Message{Content: "Which seasons of **" + r.Name + "** do you want?", Select: sel}
+}
+
+// clipLines joins lines with newlines, dropping whole trailing lines that
+// would pass max characters.
+func clipLines(lines []string, max int) string {
+	var b strings.Builder
+	for i, l := range lines {
+		add := l
+		if i > 0 {
+			add = "\n" + l
+		}
+		if utf8.RuneCountInString(b.String())+utf8.RuneCountInString(add) > max {
+			break
+		}
+		b.WriteString(add)
+	}
+	if b.Len() == 0 && len(lines) > 0 {
+		return truncate(lines[0], max)
+	}
+	return b.String()
 }

@@ -43,3 +43,14 @@ func TestReplyFor_Copy(t *testing.T) {
 		})
 	}
 }
+
+func TestClean(t *testing.T) {
+	for in, want := range map[string]string{
+		"Downloading": "Downloading", "": "",
+		"HolyArrs answered HTTP 500": "", "see x.lan": "", "HOLYARRS": "",
+	} {
+		if got := Clean(in); got != want {
+			t.Errorf("Clean(%q)=%q", in, got)
+		}
+	}
+}

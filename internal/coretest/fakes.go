@@ -353,6 +353,10 @@ func (d *FakeDiscord) FollowUp(ctx context.Context, in *core.Interaction, m core
 	return d.call("FollowUp", in, m, ephemeral)
 }
 
+func (d *FakeDiscord) DeferUpdate(ctx context.Context, in *core.Interaction) error {
+	return d.call("DeferUpdate", in)
+}
+
 func (d *FakeDiscord) Update(ctx context.Context, in *core.Interaction, m core.Message) error {
 	return d.call("Update", in, m)
 }

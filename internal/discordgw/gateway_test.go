@@ -335,3 +335,61 @@ func TestDispatchOtherGuildIgnored(t *testing.T) {
 	none(t, called)
 	none(t, notices)
 }
+
+type fakeIX struct {
+	calls []string
+	types []discordgo.InteractionResponseType
+}
+
+func (f *fakeIX) InteractionRespond(_ *discordgo.Interaction, r *discordgo.InteractionResponse, _ ...discordgo.RequestOption) error {
+	f.calls = append(f.calls, "respond")
+	f.types = append(f.types, r.Type)
+	return nil
+}
+func (f *fakeIX) InteractionResponseEdit(_ *discordgo.Interaction, e *discordgo.WebhookEdit, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+	f.calls = append(f.calls, "edit:"+*e.Content)
+	return nil, nil
+}
+func (f *fakeIX) FollowupMessageCreate(*discordgo.Interaction, bool, *discordgo.WebhookParams, ...discordgo.RequestOption) (*discordgo.Message, error) {
+	f.calls = append(f.calls, "followup")
+	return nil, nil
+}
+
+func TestUpdateAfterDeferUpdateEditsOriginal(t *testing.T) {
+	g, _, _ := testGateway(t, nil, nil)
+	ix := &fakeIX{}
+	g.ix = ix
+	in := &core.Interaction{ID: "1", Token: "t"}
+	ctx := context.Background()
+	if err := g.DeferUpdate(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Update(ctx, in, core.Message{Content: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(ix.calls, ","); got != "respond,edit:done" || ix.types[0] != discordgo.InteractionResponseDeferredMessageUpdate {
+		t.Fatalf("calls %q types %v", got, ix.types)
+	}
+	// Without a deferral Update is the in-place response as before.
+	in2 := &core.Interaction{ID: "2", Token: "t"}
+	if err := g.Update(ctx, in2, core.Message{Content: "x"}); err != nil || ix.types[1] != discordgo.InteractionResponseUpdateMessage {
+		t.Fatalf("%v %v", err, ix.types)
+	}
+}
+
+func TestRespondAfterDeferEditsReply(t *testing.T) {
+	g, _, _ := testGateway(t, nil, nil)
+	ix := &fakeIX{}
+	g.ix = ix
+	in := &core.Interaction{ID: "1", Token: "t"}
+	ctx := context.Background()
+	if err := g.Defer(ctx, in, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Respond(ctx, in, core.Message{Content: "hi"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(ix.calls, ","); got != "respond,edit:hi" || ix.types[0] != discordgo.InteractionResponseDeferredChannelMessageWithSource {
+		t.Fatalf("calls %q", got)
+	}
+}
