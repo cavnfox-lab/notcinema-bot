@@ -169,6 +169,9 @@ func (c *Client) Search(ctx context.Context, v core.Viewer, q string) ([]core.Se
 	}
 	out := make([]core.SearchResult, 0, len(w.Results))
 	for _, r := range w.Results {
+		if _, ok := kindOf(r.MediaType); !ok {
+			continue // not a movie or series: nothing the bot can offer
+		}
 		out = append(out, r.toCore())
 	}
 	return out, nil
@@ -181,10 +184,11 @@ func (c *Client) Detail(ctx context.Context, v core.Viewer, k core.Kind, tmdbID 
 	if err := c.get(ctx, "detail", path, nil, v, &w); err != nil {
 		return core.SearchResult{}, nil, err
 	}
-	res := w.wireResult.toCore()
-	if res.Kind == core.KindMovie && k == core.KindShow {
-		res.Kind = k
+	// TMDB movie and series ids overlap: never pass on a title of another type.
+	if got, ok := kindOf(w.MediaType); !ok || got != k {
+		return core.SearchResult{}, nil, fmt.Errorf("silo detail: asked for %s, got %q: %w", wireType(k), w.MediaType, core.ErrUnavailable)
 	}
+	res := w.wireResult.toCore()
 	var seasons []core.Season
 	for _, s := range w.Seasons {
 		if s.Number == 0 {

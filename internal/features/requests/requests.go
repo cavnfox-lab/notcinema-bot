@@ -174,7 +174,7 @@ func (f *Feature) pick(ctx context.Context, in *core.Interaction, k core.Kind, i
 	if err != nil {
 		return f.fail(ctx, in, err)
 	}
-	r, seasons, err := f.d.Silo.Detail(ctx, v, k, id)
+	r, seasons, err := f.detail(ctx, v, k, id)
 	if err != nil {
 		return f.fail(ctx, in, err)
 	}
@@ -200,6 +200,19 @@ func (f *Feature) pick(ctx context.Context, in *core.Interaction, k core.Kind, i
 	return f.answer(ctx, in, seasonMenu(r, missing))
 }
 
+// detail reads a title and checks it is the kind that was asked for: TMDB
+// movie and show ids overlap, so a mismatch would offer an unrelated title.
+func (f *Feature) detail(ctx context.Context, v core.Viewer, k core.Kind, id int) (core.SearchResult, []core.Season, error) {
+	r, seasons, err := f.d.Silo.Detail(ctx, v, k, id)
+	if err != nil {
+		return core.SearchResult{}, nil, err
+	}
+	if r.Kind != k {
+		return core.SearchResult{}, nil, fmt.Errorf("requests: asked for a %s %d, Silo answered a %q: %w", k, id, r.Kind, core.ErrUnavailable)
+	}
+	return r, seasons, nil
+}
+
 // create validates what was chosen against Silo's fresh detail, then asks.
 func (f *Feature) create(ctx context.Context, in *core.Interaction, k core.Kind, id int, values []string) error {
 	if err := f.d.DC.DeferUpdate(ctx, in); err != nil {
@@ -209,7 +222,7 @@ func (f *Feature) create(ctx context.Context, in *core.Interaction, k core.Kind,
 	if err != nil {
 		return f.fail(ctx, in, err)
 	}
-	r, seasons, err := f.d.Silo.Detail(ctx, v, k, id)
+	r, seasons, err := f.detail(ctx, v, k, id)
 	if err != nil {
 		return f.fail(ctx, in, err)
 	}

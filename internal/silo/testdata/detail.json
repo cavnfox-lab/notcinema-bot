@@ -1,4 +1,4 @@
-{"tmdb_id":1396,"media_type":"tv","title":"Breaking Bad","year":2008,"availability":"partial","library_content_id":"abc","request":{"requestable":true,"wording":{"label":"Request more","detail":""}},
-"seasons":[{"season_number":0,"name":"Specials","episode_count":5,"availability":"unavailable","requested":false},
+{"media_type":"series","tmdb_id":1396,"imdb_id":"tt0903747","title":"Breaking Bad","overview":"A teacher cooks.","poster_path":"/bb.jpg","year":2008,"genres":["Drama"],"production_companies":[],"number_of_seasons":2,"networks":["AMC"],"cast":[],"creators":[],"recommendations":[],"availability":"available","library_content_id":"abc","request":{"status":"pending","state":"pending","requestable":false,"reason":"already_requested","request_id":"1834729","following":true,"requested_by_viewer":true},"in_watchlist":false,
+"seasons":[{"season_number":0,"name":"Specials","episode_count":5,"availability":"missing","requested":false},
 {"season_number":1,"name":"Season 1","episode_count":7,"availability":"available","requested":false},
-{"season_number":2,"name":"Season 2","episode_count":13,"availability":"unavailable","requested":true}]}
+{"season_number":2,"name":"Season 2","episode_count":13,"availability":"missing","requested":true}]}

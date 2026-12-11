@@ -135,23 +135,34 @@ type wireProblem struct {
 	Detail string `json:"detail"`
 }
 
-func kindOf(mediaType string) core.Kind {
-	if mediaType == "tv" {
-		return core.KindShow
+// Silo's request media types (requests.go: "movie or series").
+const (
+	wireMovie  = "movie"
+	wireSeries = "series"
+)
+
+// kindOf maps Silo's media type; ok is false for anything but movie or series.
+func kindOf(mediaType string) (core.Kind, bool) {
+	switch mediaType {
+	case wireMovie:
+		return core.KindMovie, true
+	case wireSeries:
+		return core.KindShow, true
 	}
-	return core.KindMovie
+	return "", false
 }
 
 func wireType(k core.Kind) string {
 	if k == core.KindShow {
-		return "tv"
+		return wireSeries
 	}
-	return "movie"
+	return wireMovie
 }
 
 func (w wireResult) toCore() core.SearchResult {
+	k, _ := kindOf(w.MediaType)
 	return core.SearchResult{
-		TMDBID: w.TMDBID, Kind: kindOf(w.MediaType), Name: w.Title, Year: w.Year,
+		TMDBID: w.TMDBID, Kind: k, Name: w.Title, Year: w.Year,
 		Overview: w.Overview, PosterPath: w.PosterPath,
 		ContentID: core.ContentID(w.LibraryContentID), Availability: w.Availability,
 		Requestable: w.Request.Requestable, StateLabel: w.Request.Wording.Label,
@@ -163,8 +174,11 @@ func (w wireRequest) toCore() core.Request {
 	if out == "" {
 		out = string(core.OutcomeActive)
 	}
+	// A request of a type the bot does not know keeps an empty Kind; it is
+	// still the person's request, so it is not dropped.
+	k, _ := kindOf(w.MediaType)
 	return core.Request{
-		ID: w.ID, UserID: w.UserID, TMDBID: w.TMDBID, Kind: kindOf(w.MediaType),
+		ID: w.ID, UserID: w.UserID, TMDBID: w.TMDBID, Kind: k,
 		Name: w.Title, Year: w.Year, Seasons: w.Seasons,
 		Status: core.RequestStatus(w.Status), Outcome: core.RequestOutcome(out),
 		OutcomeReason: w.OutcomeReason, Label: w.Wording.Label, Detail: w.Wording.Detail,

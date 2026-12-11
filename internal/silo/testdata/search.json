@@ -1,3 +1,4 @@
-{"page":1,"total_pages":1,"total_results":2,"results":[
-{"tmdb_id":1396,"media_type":"tv","title":"Breaking Bad","year":2008,"overview":"A teacher cooks.","poster_path":"/bb.jpg","library_content_id":"abc","availability":"available","request":{"requestable":false,"wording":{"label":"In library","detail":""}}},
-{"tmdb_id":603,"media_type":"movie","title":"The Matrix","year":1999,"overview":"Neo.","poster_path":"/m.jpg","availability":"unavailable","request":{"requestable":true,"wording":{"label":"Request","detail":""}}}]}
+{"page":1,"total_pages":1,"total_results":3,"results":[
+{"media_type":"series","tmdb_id":1396,"title":"Breaking Bad","year":2008,"overview":"A teacher cooks.","poster_path":"/bb.jpg","release_date":"2008-01-20","popularity":12.5,"vote_average":8.9,"availability":"available","library_content_id":"abc","request":{"requestable":false,"reason":"already_available","following":false,"requested_by_viewer":false},"in_watchlist":false},
+{"media_type":"movie","tmdb_id":603,"title":"The Matrix","year":1999,"overview":"Neo.","poster_path":"/m.jpg","release_date":"1999-03-31","availability":"missing","request":{"requestable":true,"following":false,"requested_by_viewer":false},"in_watchlist":false},
+{"media_type":"person","tmdb_id":6384,"title":"Keanu Reeves","availability":"missing","request":{"requestable":true,"following":false,"requested_by_viewer":false},"in_watchlist":false}]}

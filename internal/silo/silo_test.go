@@ -55,10 +55,11 @@ func TestSearch_MapsResults(t *testing.T) {
 		reply(t, w, "search.json")
 	})
 	got, err := c.Search(context.Background(), viewer, "breaking")
+	// Silo's media types are movie and series; anything else is skipped.
 	if err != nil || len(got) != 2 {
 		t.Fatalf("got %v, %v", got, err)
 	}
-	if got[0].Kind != core.KindShow || got[0].ContentID != "abc" || got[0].TMDBID != 1396 || got[0].StateLabel != "In library" || got[0].Requestable {
+	if got[0].Kind != core.KindShow || got[0].ContentID != "abc" || got[0].TMDBID != 1396 || got[0].Requestable {
 		t.Fatalf("show = %+v", got[0])
 	}
 	if got[1].Kind != core.KindMovie || got[1].ContentID != "" || !got[1].Requestable {
@@ -68,7 +69,7 @@ func TestSearch_MapsResults(t *testing.T) {
 
 func TestDetail_DropsSpecials(t *testing.T) {
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v2/requests/detail/tv/1396" {
+		if r.URL.Path != "/api/v2/requests/detail/series/1396" {
 			t.Errorf("path %s", r.URL.Path)
 		}
 		reply(t, w, "detail.json")
@@ -87,7 +88,7 @@ func TestCreateRequest_ShowSendsSeasons(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		var m map[string]any
 		_ = json.Unmarshal(b, &m)
-		if r.Method != "POST" || m["media_type"] != "tv" || !strings.Contains(string(b), `"seasons":[2]`) || m["tmdb_id"] != float64(1396) {
+		if r.Method != "POST" || m["media_type"] != "series" || !strings.Contains(string(b), `"seasons":[2]`) || m["tmdb_id"] != float64(1396) {
 			t.Errorf("body %s", b)
 		}
 		if r.Header.Get("X-Profile-Id") != "p1" {
@@ -97,8 +98,49 @@ func TestCreateRequest_ShowSendsSeasons(t *testing.T) {
 		reply(t, w, "request_created.json")
 	})
 	got, err := c.CreateRequest(context.Background(), viewer, core.NewRequest{Kind: core.KindShow, TMDBID: 1396, Name: "Breaking Bad", Year: 2008, Seasons: []int{2}})
-	if err != nil || got.ID != "r1" || got.Status != core.StatusPending || got.Outcome != core.OutcomeActive || got.Label != "Waiting for approval" {
+	if err != nil || got.ID != "r1" || got.Status != core.StatusPending || got.Outcome != core.OutcomeActive || got.Kind != core.KindShow {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+func TestDetail_MovieKind(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/requests/detail/movie/603" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"media_type":"movie","tmdb_id":603,"title":"The Matrix","availability":"missing","request":{"requestable":true},"seasons":[]}`))
+	})
+	res, _, err := c.Detail(context.Background(), viewer, core.KindMovie, 603)
+	if err != nil || res.Kind != core.KindMovie || res.Name != "The Matrix" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+// A detail whose media type is not the one asked for is never passed on: a
+// show's TMDB id can name an unrelated movie.
+func TestDetail_MediaTypeMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		asked core.Kind
+		body  string
+	}{
+		{core.KindShow, `{"media_type":"movie","tmdb_id":1396,"title":"Some Movie","availability":"missing","request":{"requestable":true},"seasons":[]}`},
+		{core.KindMovie, `{"media_type":"series","tmdb_id":603,"title":"Some Show","availability":"missing","request":{"requestable":true},"seasons":[]}`},
+		{core.KindMovie, `{"media_type":"tv","tmdb_id":603,"title":"Odd","availability":"missing","request":{"requestable":true},"seasons":[]}`},
+	} {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(tc.body)) })
+		if res, _, err := c.Detail(context.Background(), viewer, tc.asked, 1); err == nil {
+			t.Fatalf("asked %s, got %+v and no error", tc.asked, res)
+		}
+	}
+}
+
+func TestSearch_SkipsUnknownTypes(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"media_type":"tv","tmdb_id":1,"title":"A"},{"media_type":"","tmdb_id":2,"title":"B"},{"media_type":"series","tmdb_id":3,"title":"C"}]}`))
+	})
+	got, err := c.Search(context.Background(), viewer, "x")
+	if err != nil || len(got) != 1 || got[0].TMDBID != 3 || got[0].Kind != core.KindShow {
+		t.Fatalf("%+v %v", got, err)
 	}
 }
 

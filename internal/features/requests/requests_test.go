@@ -317,6 +317,35 @@ func TestRequest_MovieCreates(t *testing.T) {
 	}
 }
 
+// A show's Request button must never lead to a movie with the same TMDB id
+// (or the other way round): the detail's kind is checked against the ask.
+func TestRequest_DetailKindMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		id   string
+		got  core.Kind
+		vals []string
+	}{
+		{"requests:pick:show:5", core.KindMovie, nil},
+		{"requests:pick:movie:5", core.KindShow, nil},
+		{"requests:go:movie:5", core.KindShow, nil},
+		{"requests:seasons:5", core.KindMovie, []string{"1"}},
+	} {
+		_, f, s, _ := setup(t)
+		s.detail = core.SearchResult{TMDBID: 5, Kind: tc.got, Name: "Other", Requestable: true}
+		s.seasons = []core.Season{{Number: 1, Availability: "missing"}}
+		_ = press(f, "1", tc.id, tc.vals...)
+		for _, c := range s.all() {
+			if c.Method == "CreateRequest" {
+				t.Fatalf("%s: created %+v", tc.id, c.Arg)
+			}
+		}
+		m, _ := last(t, f)
+		if m.Content != core.GenericFailure || len(flat(m)) != 0 {
+			t.Fatalf("%s: reply %+v", tc.id, m)
+		}
+	}
+}
+
 func TestRequest_BadCustomID(t *testing.T) {
 	_, f, s, _ := setup(t)
 	for _, id := range []string{"requests:pick:podcast:5", "requests:pick:movie:x", "requests:pick:movie:-1", "requests:pick:movie", "requests:go:show:5", "requests:nope:movie:1", "requests:pick:movie:5:1"} {
