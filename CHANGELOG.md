@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.1
+
+Fixes found by checking the bot against the Silo the homelab runs.
+
+- Shows: Silo's media type is `series`, not `tv`. Shows can be searched and requested again;
+  other media types are skipped, and a detail of another type than the one asked for is
+  refused, so a show's Request button can no longer request an unrelated movie.
+- Key deletes send `If-Match: *`, which Silo requires. Before this, reconcile, Forget me and
+  the left-over sweep could not delete any key.
+- Recently added and announcements read `GET /api/v2/catalog` (scope `catalog:read`). The bot
+  key needs the scopes `requests` and `catalog:read`. A show counts as new once, when it first
+  reaches the library. A season or episode is named by its show, never "Season N". Presigned
+  poster URLs are fetched without a key.
+- The image ships `/data` owned by uid 65532, so a new named volume is writable. Recreate a
+  volume made from the 0.1.0 image.
+- `/link`, `/alerts` and Forget me acknowledge Discord before slow work.
+- `/status` shows where each request stands (Silo's state, the plugin's wording, the decline
+  reason), and search results that cannot be requested say why.
+- A stored key that Silo no longer has is dropped at the next reconcile ("gone from Silo"), and
+  the next command makes a fresh one.
+
 ## 0.1.0
 
 - First release: `/link`, `/alerts`, `/privacy`, `/search`, `/request`, `/status`.
