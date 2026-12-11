@@ -169,7 +169,7 @@ func TestAllRequests_FollowsCursor(t *testing.T) {
 	calls := 0
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if r.URL.Path != "/api/v2/admin/requests" || r.URL.Query().Get("limit") != "200" {
+		if r.URL.Path != "/api/v2/admin/requests" || r.URL.Query().Get("limit") != "50" {
 			t.Errorf("bad %s", r.URL)
 		}
 		if r.URL.Query().Get("cursor") == "next1" {
@@ -198,6 +198,22 @@ func TestAllRequests_StopsAt500(t *testing.T) {
 	got, err := c.Admin().AllRequests(context.Background())
 	if err != nil || len(got) != 500 {
 		t.Fatalf("len %d, %v", len(got), err)
+	}
+}
+
+func TestMyRequests_ClampsLimit(t *testing.T) {
+	var got []string
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.URL.Query().Get("limit"))
+		reply(t, w, "requests_2.json")
+	})
+	for _, l := range []int{500, 20, 0} {
+		if _, err := c.MyRequests(context.Background(), viewer, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Join(got, ",") != "50,20,1" {
+		t.Fatalf("limits %v", got)
 	}
 }
 

@@ -172,13 +172,19 @@ func (w wireRequest) toCore() core.Request {
 	}
 }
 
-func (w wireItem) toCore() core.NewItem {
+// toCore maps a catalog row; ok is false for types the bot does not show.
+func (w wireItem) toCore() (core.NewItem, bool) {
 	it := core.NewItem{
 		ContentID: core.ContentID(w.ContentID), SeriesID: core.ContentID(w.SeriesID),
-		Kind: core.KindMovie, Name: w.Title, Year: w.Year, PosterURL: w.PosterURL, AddedAt: w.AddedAt,
+		Name: w.Title, Year: w.Year, PosterURL: w.PosterURL, AddedAt: w.AddedAt,
 	}
-	if w.Type == "episode" || w.Type == "series" || w.Type == "show" || w.Type == "season" {
+	switch w.Type {
+	case "movie":
+		it.Kind = core.KindMovie
+	case "series", "season", "episode":
 		it.Kind = core.KindShow
+	default:
+		return core.NewItem{}, false
 	}
 	if w.Type == "episode" {
 		if w.SeriesPosterURL != "" {
@@ -188,7 +194,7 @@ func (w wireItem) toCore() core.NewItem {
 			it.Name = w.SeriesTitle
 		}
 	}
-	return it
+	return it, true
 }
 
 // subjectOf is the part of "issuer|uuid" after the last bar, lowercased.

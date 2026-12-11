@@ -69,7 +69,7 @@ func (a adminClient) AllRequests(ctx context.Context) ([]core.Request, error) {
 	cursor := ""
 	for len(out) < maxAllReq {
 		var w wireRequests
-		q := url.Values{"limit": {"200"}}
+		q := url.Values{"limit": {"50"}}
 		if cursor != "" {
 			q.Set("cursor", cursor)
 		}

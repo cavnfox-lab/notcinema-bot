@@ -213,7 +213,7 @@ func (c *Client) CreateRequest(ctx context.Context, v core.Viewer, r core.NewReq
 // MyRequests lists the viewer's own requests.
 func (c *Client) MyRequests(ctx context.Context, v core.Viewer, limit int) ([]core.Request, error) {
 	var w wireRequests
-	q := url.Values{"limit": {strconv.Itoa(limit)}}
+	q := url.Values{"limit": {strconv.Itoa(min(max(limit, 1), 50))}}
 	if err := c.get(ctx, "my requests", "/api/v2/requests/mine", q, v, &w); err != nil {
 		return nil, err
 	}
@@ -237,7 +237,9 @@ func (c *Client) RecentlyAdded(ctx context.Context, v core.Viewer, days, limit i
 	}
 	out := make([]core.NewItem, 0, len(w.Items))
 	for _, it := range w.Items {
-		out = append(out, it.toCore())
+		if item, ok := it.toCore(); ok {
+			out = append(out, item)
+		}
 	}
 	return out, nil
 }
