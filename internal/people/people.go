@@ -3,10 +3,12 @@
 // made with the Silo admin key.
 //
 // Guardrails (keys.go): a key is made only for an enabled, non-admin Silo
-// account linked to Discord, through SiloAdmin.CreateRequestsKey (fixed
-// label, ["requests"] scope); the bot deletes only keys Silo lists with
-// exactly its label; every key made or deleted is posted in the staff
-// channel; key values never reach logs, errors or staff posts.
+// account linked to Discord, checked against a Silo read made right then,
+// through SiloAdmin.CreateRequestsKey (fixed label, ["requests"] scope);
+// the bot deletes only keys Silo lists with exactly its label, never on
+// failed or implausible reads (no links at all, or a mass removal not yet
+// confirmed by a second pass); every key made or deleted is posted in the
+// staff channel; key values never reach logs, errors or staff posts.
 package people
 
 import (
@@ -50,11 +52,17 @@ type Book struct {
 	bySubject map[string]core.Account // authentik uuid → Silo account
 	byUser    map[string]core.Account // Silo user id → Silo account
 	have      bool                    // a refresh has worked
+	gen       uint64                  // counts refreshes that worked
 	tried     time.Time               // when the newest refresh ran to the end
 	lastErr   error                   // its error; nil when it worked
 	keys      map[string]record       // Silo user id → key (keys.json)
 	loaded    bool                    // keys.json has been read
 	userLocks map[string]chan struct{}
+
+	// held is a mass removal reconcile put off until a pass on a newer
+	// refresh (gen > heldGen) agrees; nil when there is none.
+	held    map[string]doomed
+	heldGen uint64
 }
 
 var _ core.People = (*Book)(nil)
@@ -114,7 +122,7 @@ func (b *Book) Resolve(ctx context.Context, discordID string) (core.Person, core
 	if err != nil {
 		return core.Person{}, core.Viewer{}, err
 	}
-	rec, acc, err := b.keyFor(ctx, discordID, acc)
+	rec, acc, err := b.keyFor(ctx, discordID, uuid, acc)
 	if err != nil {
 		return core.Person{}, core.Viewer{}, err
 	}
@@ -311,6 +319,7 @@ func (b *Book) refreshLocked(ctx context.Context) error {
 	b.mu.Lock()
 	b.links, b.discordOf, b.bySubject, b.byUser = byLink, discordOf, bySubject, byUser
 	b.have = true
+	b.gen++
 	b.tried, b.lastErr = b.now(), nil
 	b.mu.Unlock()
 	return nil

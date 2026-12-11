@@ -258,6 +258,63 @@ func TestResolve_RechecksBeforeMaking(t *testing.T) {
 	r.wantPosts(t)
 }
 
+func TestResolve_FreshAdminCheckBeforeMint(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if err := r.book.refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Seconds later, well inside the 30 s throttle, alice is promoted. The
+	// cache still says ordinary; the read right before making a key does not.
+	promoted := alice
+	promoted.Admin = true
+	r.silo.SetAccount(promoted)
+	r.clock.Add(5 * time.Second)
+	if _, _, err := r.book.Resolve(ctx, "d-alice"); !errors.Is(err, core.ErrAdminAccount) {
+		t.Fatalf("err = %v, want ErrAdminAccount", err)
+	}
+	if r.count("KeysOf")+r.count("CreateRequestsKey") != 0 {
+		t.Fatal("key calls for an account that is an admin now")
+	}
+	if n := len(r.id.CallsTo("DiscordLinks")); n != 1 {
+		t.Fatalf("lookups refreshed past the throttle: %d", n)
+	}
+	r.wantPosts(t)
+
+	// Disabled or re-linked to another identity since the cache: no key either.
+	for _, tc := range []struct {
+		name string
+		acc  core.Account
+		want error
+	}{
+		{"disabled", core.Account{SiloUserID: "u-alice", Username: "alice", ProfileID: "p-alice", Subject: "uuid-alice"}, core.ErrNoSiloAccount},
+		{"other subject", core.Account{SiloUserID: "u-alice", Username: "alice", ProfileID: "p-alice", Subject: "uuid-someone", Enabled: true}, core.ErrUnavailable},
+	} {
+		r.silo.SetAccount(tc.acc)
+		if _, _, err := r.book.Resolve(ctx, "d-alice"); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: err = %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	r.silo.RemoveAccount("u-alice")
+	if _, _, err := r.book.Resolve(ctx, "d-alice"); !errors.Is(err, core.ErrNoSiloAccount) {
+		t.Fatalf("gone: err = %v", err)
+	}
+	// The fresh read failing is a generic failure, not a key.
+	r.silo.SetAccount(alice)
+	r.silo.SetErr("Accounts", core.ErrUnavailable)
+	if _, _, err := r.book.Resolve(ctx, "d-alice"); err == nil || personError(err) {
+		t.Fatalf("fresh read down: err = %v", err)
+	}
+	if n := r.count("CreateRequestsKey"); n != 0 {
+		t.Fatalf("CreateRequestsKey = %d", n)
+	}
+	// Back to ordinary: the key is made.
+	r.silo.SetErr("Accounts", nil)
+	if _, v, err := r.book.Resolve(ctx, "d-alice"); err != nil || v.Key == "" {
+		t.Fatalf("ordinary again: %v", err)
+	}
+}
+
 func TestResolve_NoPrimaryProfileMakesNoKey(t *testing.T) {
 	r := newRig(t)
 	bare := alice
@@ -599,14 +656,52 @@ func TestReconcile_AccountGoneSiloHasNoKeys(t *testing.T) {
 	r.wantPosts(t, "Made a Discord key for alice.", "Removed the Discord key for alice (account gone).")
 }
 
+// addPeople links ordinary accounts u-{name} to d-{name} and makes their keys.
+func (r *rig) addPeople(t *testing.T, names ...string) {
+	t.Helper()
+	for _, n := range names {
+		r.silo.SetAccount(core.Account{SiloUserID: "u-" + n, Username: n, ProfileID: "p-" + n, Subject: "uuid-" + n, Enabled: true})
+		r.id.Link("d-"+n, "uuid-"+n)
+		r.clock.Add(31 * time.Second) // so the miss refreshes
+		if _, _, err := r.book.Resolve(context.Background(), "d-"+n); err != nil {
+			t.Fatalf("Resolve(%s): %v", n, err)
+		}
+	}
+}
+
+// problems returns the staff posts that are not key made/removed posts.
+func (r *rig) problems(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, p := range r.posts(t) {
+		if !strings.HasPrefix(p, "Made a Discord key") && !strings.HasPrefix(p, "Removed the Discord key") {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func TestReconcile_KeepsKeysWhenReadsFail(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		breakReads func(r *rig)
+		name, source string
+		people       []string // linked people with keys besides alice
+		breakReads   func(r *rig)
 	}{
-		{"authentik down", func(r *rig) { r.id.SetErr("DiscordLinks", core.ErrUnavailable) }},
-		{"Silo down", func(r *rig) { r.silo.SetErr("Accounts", core.ErrUnavailable) }},
-		{"Silo lists nobody", func(r *rig) { r.silo.RemoveAccount("u-alice"); r.silo.RemoveAccount("u-bob") }},
+		{"authentik down", "authentik", nil, func(r *rig) { r.id.SetErr("DiscordLinks", core.ErrUnavailable) }},
+		{"Silo down", "Silo", nil, func(r *rig) { r.silo.SetErr("Accounts", core.ErrUnavailable) }},
+		{"Silo lists nobody", "Silo", nil, func(r *rig) { r.silo.RemoveAccount("u-alice"); r.silo.RemoveAccount("u-bob") }},
+		// authentik answers 200 with no connections (lost view rights, renamed source).
+		{"authentik lists nobody", "authentik", []string{"dave"}, func(r *rig) {
+			for _, d := range []string{"d-bob", "d-carol", "d-dave"} {
+				r.id.Unlink(d)
+			}
+		}},
+		// A cut-short user list: three of four key holders seem gone at once.
+		{"Silo lists far fewer accounts", "people", []string{"dave", "eve", "frank"}, func(r *rig) {
+			for _, u := range []string{"u-dave", "u-eve"} {
+				r.silo.RemoveAccount(u)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
@@ -614,6 +709,7 @@ func TestReconcile_KeepsKeysWhenReadsFail(t *testing.T) {
 			if _, _, err := r.book.Resolve(ctx, "d-alice"); err != nil {
 				t.Fatal(err)
 			}
+			r.addPeople(t, tc.people...)
 			r.id.Unlink("d-alice") // would be deleted if the reads were trusted
 			tc.breakReads(r)
 			r.clock.Add(time.Minute)
@@ -623,10 +719,106 @@ func TestReconcile_KeepsKeysWhenReadsFail(t *testing.T) {
 			if got := r.deleted(); len(got) != 0 {
 				t.Fatalf("deleted %v on failed reads", got)
 			}
-			if doc := r.keysDoc(t); !strings.Contains(doc, "u-alice") {
-				t.Fatal("dropped the stored key on failed reads")
+			doc := r.keysDoc(t)
+			for _, n := range append([]string{"alice"}, tc.people...) {
+				if !strings.Contains(doc, `"u-`+n+`"`) {
+					t.Fatalf("dropped the stored key of %s on failed reads", n)
+				}
+			}
+			if p := r.problems(t); len(p) != 1 || !strings.HasPrefix(p[0], tc.source+" is failing: ") {
+				t.Fatalf("problems = %q, want one from %s", p, tc.source)
 			}
 		})
+	}
+}
+
+func TestReconcile_MassRemovalNeedsTwoPasses(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if _, _, err := r.book.Resolve(ctx, "d-alice"); err != nil {
+		t.Fatal(err)
+	}
+	r.addPeople(t, "dave", "eve", "frank") // key-1 .. key-4
+	for _, u := range []string{"u-alice", "u-dave", "u-eve"} {
+		r.silo.RemoveAccount(u)
+	}
+	r.clock.Add(time.Minute)
+	if err := r.book.reconcile(ctx); err == nil {
+		t.Fatal("first pass of a mass removal returned nil")
+	}
+	// The same reads again (no newer refresh) do not count as agreement.
+	if err := r.book.reconcile(ctx); err == nil {
+		t.Fatal("second pass on the same reads returned nil")
+	}
+	if got := r.deleted(); len(got) != 0 {
+		t.Fatalf("deleted %v before two reads agreed", got)
+	}
+	// The next check reads the same: now they go.
+	r.clock.Add(10 * time.Minute)
+	if err := r.book.reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.deleted(); !slices.Equal(got, []string{"key-1", "key-2", "key-3"}) {
+		t.Fatalf("deleted %v", got)
+	}
+	doc := r.keysDoc(t)
+	if strings.Contains(doc, "u-alice") || strings.Contains(doc, "u-dave") || strings.Contains(doc, "u-eve") || !strings.Contains(doc, "u-frank") {
+		t.Fatalf("keys.json = %s", doc)
+	}
+	var removed []string
+	for _, p := range r.posts(t) {
+		if strings.HasPrefix(p, "Removed") {
+			removed = append(removed, p)
+		}
+	}
+	want := []string{
+		"Removed the Discord key for alice (account gone).",
+		"Removed the Discord key for dave (account gone).",
+		"Removed the Discord key for eve (account gone).",
+	}
+	if !slices.Equal(removed, want) {
+		t.Fatalf("removed posts = %q", removed)
+	}
+	if p := r.problems(t); len(p) != 1 || !strings.HasPrefix(p[0], "people is failing: ") {
+		t.Fatalf("problems = %q", p)
+	}
+}
+
+func TestReconcile_MassRemovalForgottenWhenReadsRecover(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	if _, _, err := r.book.Resolve(ctx, "d-alice"); err != nil {
+		t.Fatal(err)
+	}
+	r.addPeople(t, "dave", "eve", "frank")
+	gone := []string{"u-alice", "u-dave", "u-eve"}
+	remove := func() {
+		for _, u := range gone {
+			r.silo.RemoveAccount(u)
+		}
+	}
+	remove()
+	r.clock.Add(time.Minute)
+	if err := r.book.reconcile(ctx); err == nil {
+		t.Fatal("mass removal not held")
+	}
+	// The reads recover...
+	r.silo.SetAccount(alice)
+	for _, n := range []string{"dave", "eve"} {
+		r.silo.SetAccount(core.Account{SiloUserID: "u-" + n, Username: n, ProfileID: "p-" + n, Subject: "uuid-" + n, Enabled: true})
+	}
+	r.clock.Add(10 * time.Minute)
+	if err := r.book.reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// ...and break again: that is a new first pass, not the second.
+	remove()
+	r.clock.Add(10 * time.Minute)
+	if err := r.book.reconcile(ctx); err == nil {
+		t.Fatal("a broken read after a good one was treated as agreement")
+	}
+	if got := r.deleted(); len(got) != 0 {
+		t.Fatalf("deleted %v", got)
 	}
 }
 

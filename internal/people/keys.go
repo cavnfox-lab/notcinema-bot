@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 
 	"github.com/cavnfox-lab/notcinema-bot/internal/core"
 )
@@ -102,11 +103,12 @@ func (b *Book) lockUser(ctx context.Context, userID string) (func(), error) {
 	}
 }
 
-// keyFor returns acc's stored key or makes one. Before making a key it
-// re-checks the person against data at most 30 s old, under the person's
-// lock, so two first uses make one key and an account that just became an
-// admin gets none. It returns the account as last read.
-func (b *Book) keyFor(ctx context.Context, discordID string, acc core.Account) (record, core.Account, error) {
+// keyFor returns acc's stored key or makes one. Making happens under the
+// person's lock, so two first uses make one key, and only after a fresh
+// read of the Silo accounts (past the 30 s throttle) shows the account is
+// still enabled, not an admin and this person's. It returns the account as
+// last read.
+func (b *Book) keyFor(ctx context.Context, discordID, uuid string, acc core.Account) (record, core.Account, error) {
 	unlock, err := b.lockUser(ctx, acc.SiloUserID)
 	if err != nil {
 		return record{}, acc, err
@@ -115,21 +117,53 @@ func (b *Book) keyFor(ctx context.Context, discordID string, acc core.Account) (
 	if rec, ok := b.stored(acc.SiloUserID); ok {
 		return rec, acc, nil
 	}
-	if err := b.refreshIfOlder(ctx, missEvery); err != nil {
-		return record{}, acc, err
-	}
-	fresh, _, err := b.lookup(discordID)
+	fresh, err := b.freshAccount(ctx, discordID, uuid, acc.SiloUserID)
 	if err != nil {
 		return record{}, acc, err
-	}
-	if fresh.SiloUserID != acc.SiloUserID {
-		return record{}, acc, fmt.Errorf("the Discord member moved to another Silo account; try again: %w", core.ErrUnavailable)
 	}
 	if fresh.ProfileID == "" {
 		return record{}, fresh, b.keyFailure(ctx, "make a key for "+fresh.Username, errors.New("the account has no primary profile"))
 	}
 	rec, err := b.mint(ctx, fresh)
 	return rec, fresh, err
+}
+
+// freshAccount is the check right before a key is made: discordID must
+// still be linked to uuid, and a Silo accounts read made now (not the
+// cache) must show userID enabled, not an admin, with subject uuid.
+func (b *Book) freshAccount(ctx context.Context, discordID, uuid, userID string) (core.Account, error) {
+	b.mu.Lock()
+	linkedTo := b.links[discordID]
+	b.mu.Unlock()
+	switch {
+	case linkedTo == "":
+		return core.Account{}, core.ErrNotLinked
+	case linkedTo != uuid:
+		return core.Account{}, fmt.Errorf("the Discord member moved to another NotCinema account; try again: %w", core.ErrUnavailable)
+	}
+	accts, err := b.admin.Accounts(ctx)
+	if err == nil && len(accts) == 0 {
+		err = errors.New("silo listed no accounts")
+	}
+	if err != nil {
+		return core.Account{}, b.keyFailure(ctx, "read the Silo account before making a key", err)
+	}
+	for _, a := range accts {
+		if a.SiloUserID != userID {
+			continue
+		}
+		a.Subject = strings.ToLower(a.Subject)
+		switch {
+		case !a.Enabled:
+			return core.Account{}, core.ErrNoSiloAccount
+		case a.Admin:
+			return core.Account{}, core.ErrAdminAccount
+		case a.Subject != uuid:
+			return core.Account{}, fmt.Errorf("the Silo account changed identity; try again: %w", core.ErrUnavailable)
+		}
+		return a, nil
+	}
+	return core.Account{}, core.ErrNoSiloAccount
 }
 
 // mint deletes acc's left-over bot keys, makes a new requests key and saves
@@ -188,9 +222,13 @@ func (b *Book) mint(ctx context.Context, acc core.Account) (record, error) {
 	return rec, nil
 }
 
+// doomed is a stored key reconcile decided to remove.
+type doomed struct{ userID, keyID, reason string }
+
 // reconcile deletes each stored key whose account is gone, is now an admin
 // or no longer has a Discord connection. It acts only on a refresh that
-// worked and is at most 30 s old: on failed reads it deletes nothing.
+// worked and is at most 30 s old, and on reads that look whole (see
+// decide): otherwise it deletes nothing, tells staff and returns why.
 func (b *Book) reconcile(ctx context.Context) error {
 	if err := b.load(ctx); err != nil {
 		return err
@@ -198,13 +236,51 @@ func (b *Book) reconcile(ctx context.Context) error {
 	if err := b.refreshIfOlder(ctx, missEvery); err != nil {
 		return err
 	}
-	type doomed struct{ userID, keyID, reason string }
-	var todo []doomed
+	todo, source, err := b.decide()
+	if err != nil {
+		b.log.Warn("reconcile deleted nothing", "err", err)
+		b.staff.Problem(context.WithoutCancel(ctx), source, err)
+		return err
+	}
+
+	var errs []error
+	for _, d := range todo {
+		if err := b.drop(ctx, d.userID, d.keyID, d.reason); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// massRemoval reports whether removing n of total keys in one pass is too
+// many to trust a single read for: more than half, and more than 2.
+func massRemoval(n, total int) bool { return n > 2 && 2*n > total }
+
+// decide picks the stored keys to remove on the current reads, sorted by
+// user id, or returns the staff source and reason for removing none.
+//
+// Two answers look like a broken read rather than people leaving: no
+// Discord connections at all while keys are held (authentik answering 200
+// with filtered results), and a mass removal (a cut-short Silo user list).
+// The first deletes nothing. A mass removal is held; a later pass on a
+// newer refresh removes the keys both passes agree on. A pass that is not
+// a mass removal forgets the held one.
+func (b *Book) decide() ([]doomed, string, error) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.keys) == 0 {
+		b.held = nil
+		return nil, "", nil
+	}
+	if len(b.links) == 0 {
+		b.held = nil
+		return nil, "authentik", fmt.Errorf("listed no Discord connections; kept all %d Discord keys", len(b.keys))
+	}
 	linked := make(map[string]bool, len(b.links))
 	for _, u := range b.links {
 		linked[u] = true
 	}
+	todo := map[string]doomed{}
 	for userID, rec := range b.keys {
 		acc, ok := b.byUser[userID]
 		reason := ""
@@ -217,19 +293,45 @@ func (b *Book) reconcile(ctx context.Context) error {
 			reason = reasonUnlinked
 		}
 		if reason != "" {
-			todo = append(todo, doomed{userID, rec.KeyID, reason})
+			todo[userID] = doomed{userID, rec.KeyID, reason}
 		}
 	}
-	b.mu.Unlock()
-	sort.Slice(todo, func(i, j int) bool { return todo[i].userID < todo[j].userID })
 
-	var errs []error
-	for _, d := range todo {
-		if err := b.drop(ctx, d.userID, d.keyID, d.reason); err != nil {
-			errs = append(errs, err)
+	if !massRemoval(len(todo), len(b.keys)) {
+		b.held = nil
+		return sorted(todo), "", nil
+	}
+	held := fmt.Errorf("one check would remove %d of %d Discord keys; kept them until the next check agrees", len(todo), len(b.keys))
+	if b.held == nil {
+		b.held, b.heldGen = todo, b.gen
+		return nil, "people", held
+	}
+	if b.gen <= b.heldGen {
+		return nil, "people", held // the same reads again: no second opinion yet
+	}
+	agreed := map[string]doomed{}
+	rest := map[string]doomed{}
+	for userID, d := range todo {
+		if h, ok := b.held[userID]; ok && h.keyID == d.keyID {
+			agreed[userID] = d
+		} else {
+			rest[userID] = d
 		}
 	}
-	return errors.Join(errs...)
+	b.held = nil
+	if len(rest) > 0 {
+		b.held, b.heldGen = rest, b.gen // new in this pass: needs its own second pass
+	}
+	return sorted(agreed), "", nil
+}
+
+func sorted(m map[string]doomed) []doomed {
+	out := make([]doomed, 0, len(m))
+	for _, d := range m {
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].userID < out[j].userID })
+	return out
 }
 
 // drop deletes userID's stored key in Silo and from the key book and tells
