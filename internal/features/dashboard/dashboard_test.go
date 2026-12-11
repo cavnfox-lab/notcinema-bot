@@ -149,10 +149,10 @@ func TestRecent_OnePerShow(t *testing.T) {
 	e := newEnv(t)
 	at := coretest.Now
 	e.silo.items = []core.NewItem{
-		{ContentID: "ep1", SeriesID: "show1", Kind: core.KindShow, Name: "Severance", Year: 2022, PosterURL: "/p/s", AddedAt: at.Add(-1 * time.Hour)},
-		{ContentID: "ep2", SeriesID: "show1", Kind: core.KindShow, Name: "Severance", Year: 2022, PosterURL: "/p/s", AddedAt: at.Add(-2 * time.Hour)},
+		{ContentID: "series:severance", Kind: core.KindShow, Name: "Severance", Year: 2022, Season: 2, PosterURL: "/p/s", AddedAt: at.Add(-1 * time.Hour)},
+		{ContentID: "series:severance", Kind: core.KindShow, Name: "Severance", Year: 2022, Season: 1, PosterURL: "/p/s", AddedAt: at.Add(-2 * time.Hour)},
 		{ContentID: "m1", Kind: core.KindMovie, Name: "Heat", Year: 1995, PosterURL: "/p/h", AddedAt: at.Add(-3 * time.Hour)},
-		{ContentID: "ser2", Kind: core.KindShow, Name: "Andor", Year: 2022, PosterURL: "/p/a", AddedAt: at.Add(-30 * time.Minute)},
+		{ContentID: "series:andor", Kind: core.KindShow, Name: "Andor", Year: 2022, Season: 1, PosterURL: "/p/a", AddedAt: at.Add(-30 * time.Minute)},
 	}
 	if err := e.f.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
@@ -166,13 +166,17 @@ func TestRecent_OnePerShow(t *testing.T) {
 		t.Fatalf("Severance appears %d times:\n%s", n, d)
 	}
 	for _, want := range []string{
-		"**Severance** (2022)](https://notcinema.com/item/show1)",
-		"**Heat** (1995)](https://notcinema.com/item/m1)",
-		"**Andor** (2022)](https://notcinema.com/item/ser2)",
+		// A later season is named; season 1 is just the title.
+		"[**Severance** · Season 2](https://notcinema.com/item/series:severance)",
+		"[**Heat** (1995)](https://notcinema.com/item/m1)",
+		"[**Andor** (2022)](https://notcinema.com/item/series:andor)",
 	} {
 		if !strings.Contains(d, want) {
 			t.Errorf("missing %q in:\n%s", want, d)
 		}
+	}
+	if strings.Contains(d, "Season 1") {
+		t.Errorf("season 1 labelled:\n%s", d)
 	}
 	// newest first: Andor, Severance, Heat
 	if !(strings.Index(d, "Andor") < strings.Index(d, "Severance") && strings.Index(d, "Severance") < strings.Index(d, "Heat")) {
@@ -186,6 +190,27 @@ func TestRecent_OnePerShow(t *testing.T) {
 	}
 	if len(m.Files) != 1 || m.Embeds[0].Image == "" {
 		t.Errorf("want one grid file, got %d (image %q)", len(m.Files), m.Embeds[0].Image)
+	}
+}
+
+// A show's entry names its newest season even when an older season got the
+// latest episode, and sits where its latest episode puts it.
+func TestRecent_NewestSeasonNamed(t *testing.T) {
+	e := newEnv(t)
+	at := coretest.Now
+	e.silo.items = []core.NewItem{
+		{ContentID: "series:bear", Kind: core.KindShow, Name: "The Bear", Year: 2022, Season: 1, AddedAt: at.Add(-1 * time.Hour)},
+		{ContentID: "m1", Kind: core.KindMovie, Name: "Heat", Year: 1995, AddedAt: at.Add(-2 * time.Hour)},
+		{ContentID: "series:bear", Kind: core.KindShow, Name: "The Bear", Year: 2022, Season: 3, AddedAt: at.Add(-3 * time.Hour)},
+	}
+	if err := e.f.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := tile(e.posted(), "Recently added")
+	d := m.Embeds[0].Description
+	want := "1\\. [**The Bear** · Season 3](https://notcinema.com/item/series:bear)\n2\\. [**Heat** (1995)]"
+	if !strings.HasPrefix(d, want) {
+		t.Fatalf("got:\n%s\nwant prefix:\n%s", d, want)
 	}
 }
 

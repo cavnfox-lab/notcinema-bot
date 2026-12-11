@@ -376,30 +376,49 @@ func body(lines []string) string {
 }
 
 // renderRecent is the Recently added tile: the gridCells newest movies and
-// shows, one entry per movie or per show (its seasons and episodes folded
-// into the series), newest first, linked to the title on NotCinema.
+// shows, newest first, linked to the title on NotCinema. A show has one
+// entry, placed by its latest episode and named by its newest season
+// ("Severance · Season 2"); a show whose newest season is 1 is just its
+// title, like a movie.
 func renderRecent(items []core.NewItem) (core.Embed, []gridItem) {
 	items = append([]core.NewItem(nil), items...)
 	sort.SliceStable(items, func(i, j int) bool { return items[i].AddedAt.After(items[j].AddedAt) })
-	seen := map[core.ContentID]bool{}
+	type entry struct {
+		it     core.NewItem
+		season int
+	}
+	var entries []*entry
+	byID := map[core.ContentID]*entry{}
+	for _, it := range items {
+		name := core.Clean(it.Name)
+		if it.ContentID == "" || strings.TrimSpace(name) == "" {
+			continue
+		}
+		it.Name = name
+		if e := byID[it.ContentID]; e != nil {
+			e.season = max(e.season, it.Season)
+			if e.it.PosterURL == "" {
+				e.it.PosterURL = it.PosterURL
+			}
+			continue
+		}
+		e := &entry{it: it, season: it.Season}
+		byID[it.ContentID] = e
+		entries = append(entries, e)
+	}
 	var lines []string
 	var grid []gridItem
-	for _, it := range items {
+	for _, e := range entries {
 		if len(grid) == gridCells {
 			break
 		}
-		id := it.ContentID
-		if it.SeriesID != "" {
-			id = it.SeriesID
+		label, cell := titleLabel(e.it.Name, e.it.Year), e.it.Name
+		if e.it.Kind == core.KindShow && e.season > 1 {
+			label = fmt.Sprintf("**%s** · Season %d", safeName(e.it.Name), e.season)
+			cell = fmt.Sprintf("%s · Season %d", e.it.Name, e.season)
 		}
-		name := core.Clean(it.Name)
-		if id == "" || strings.TrimSpace(name) == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		label := titleLabel(name, it.Year)
-		lines = append(lines, fmt.Sprintf("%d\\. [%s](%s%s)", len(grid)+1, label, siteItemURL, id))
-		grid = append(grid, gridItem{Title: name, Poster: it.PosterURL})
+		lines = append(lines, fmt.Sprintf("%d\\. [%s](%s%s)", len(grid)+1, label, siteItemURL, e.it.ContentID))
+		grid = append(grid, gridItem{Title: cell, Poster: e.it.PosterURL})
 	}
 	return core.Embed{Title: "Recently added", Description: body(lines)}, grid
 }
