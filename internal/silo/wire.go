@@ -14,6 +14,8 @@ type wireWording struct {
 
 type wireState struct {
 	Requestable bool        `json:"requestable"`
+	State       string      `json:"state"`
+	Reason      string      `json:"reason"`
 	Wording     wireWording `json:"wording"`
 }
 
@@ -56,6 +58,7 @@ type wireRequest struct {
 	Seasons          []int       `json:"seasons"`
 	Status           string      `json:"status"`
 	Outcome          string      `json:"outcome"`
+	State            string      `json:"state"`
 	OutcomeReason    string      `json:"outcome_reason"`
 	LibraryContentID string      `json:"library_content_id"`
 	UpdatedAt        time.Time   `json:"updated_at"`
@@ -166,6 +169,7 @@ func (w wireResult) toCore() core.SearchResult {
 		Overview: w.Overview, PosterPath: w.PosterPath,
 		ContentID: core.ContentID(w.LibraryContentID), Availability: w.Availability,
 		Requestable: w.Request.Requestable, StateLabel: w.Request.Wording.Label,
+		State: w.Request.State, Reason: w.Request.Reason,
 	}
 }
 
@@ -181,7 +185,7 @@ func (w wireRequest) toCore() core.Request {
 		ID: w.ID, UserID: w.UserID, TMDBID: w.TMDBID, Kind: k,
 		Name: w.Title, Year: w.Year, Seasons: w.Seasons,
 		Status: core.RequestStatus(w.Status), Outcome: core.RequestOutcome(out),
-		OutcomeReason: w.OutcomeReason, Label: w.Wording.Label, Detail: w.Wording.Detail,
+		State: w.State, OutcomeReason: w.OutcomeReason, Label: w.Wording.Label, Detail: w.Wording.Detail,
 		ContentID: core.ContentID(w.LibraryContentID), UpdatedAt: w.UpdatedAt,
 	}
 }

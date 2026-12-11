@@ -58,6 +58,8 @@ type SearchResult struct {
 	Availability string
 	Requestable  bool
 	StateLabel   string
+	State        string // Silo's user-facing state of an active request, if any
+	Reason       string // why it cannot be requested, as Silo names it
 }
 
 // Season is one season of a show, with what the person can do about it.
@@ -92,14 +94,18 @@ const (
 
 // Request is one request as Silo reports it.
 type Request struct {
-	ID, UserID    string
-	TMDBID        int
-	Kind          Kind
-	Name          string
-	Year          int
-	Seasons       []int
-	Status        RequestStatus
-	Outcome       RequestOutcome
+	ID, UserID string
+	TMDBID     int
+	Kind       Kind
+	Name       string
+	Year       int
+	Seasons    []int
+	Status     RequestStatus
+	Outcome    RequestOutcome
+	// State is Silo's one state to show a user: pending, approved,
+	// processing, partially_available, available, declined, cancelled or
+	// failed. More may be added.
+	State         string
 	OutcomeReason string
 	Label, Detail string
 	ContentID     ContentID

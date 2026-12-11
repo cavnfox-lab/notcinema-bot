@@ -315,6 +315,43 @@ func TestWireItem_EpisodeUsesShow(t *testing.T) {
 	}
 }
 
+// Silo leaves wording out unless a request is queued or downloading; state
+// and outcome_reason are what says where the rest stand.
+func TestMyRequests_StateAndReason(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/requests/mine" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		reply(t, w, "requests_mine.json")
+	})
+	got, err := c.MyRequests(context.Background(), viewer, 10)
+	if err != nil || len(got) != 4 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if r := got[0]; r.State != "processing" || r.Label != "Searching" || r.Detail != "Looking for a release" {
+		t.Fatalf("processing %+v", r)
+	}
+	if r := got[1]; r.State != "pending" || r.Label != "" || r.Kind != core.KindShow {
+		t.Fatalf("pending %+v", r)
+	}
+	if r := got[2]; r.State != "declined" || r.Outcome != core.OutcomeDeclined || r.OutcomeReason != "Not on any service yet." {
+		t.Fatalf("declined %+v", r)
+	}
+	if r := got[3]; r.State != "available" || r.ContentID != "movie:pulp-fiction-1994" {
+		t.Fatalf("available %+v", r)
+	}
+}
+
+func TestSearch_StateAndReason(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"media_type":"movie","tmdb_id":1,"title":"A","availability":"missing","request":{"status":"pending","state":"pending","requestable":false,"reason":"already_requested","request_id":"9"}}]}`))
+	})
+	got, err := c.Search(context.Background(), viewer, "a")
+	if err != nil || len(got) != 1 || got[0].State != "pending" || got[0].Reason != "already_requested" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
 func TestKeys_CreateAndList(t *testing.T) {
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {

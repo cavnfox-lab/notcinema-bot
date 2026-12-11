@@ -85,7 +85,7 @@ func resultsMessage(rs []core.SearchResult) core.Message {
 	rs = rs[:min(len(rs), maxResults)]
 	var m core.Message
 	for _, r := range rs {
-		e := core.Embed{Title: truncate(titleOf(r), 256), Description: truncate(r.Overview, 250), Footer: core.Clean(r.StateLabel)}
+		e := core.Embed{Title: truncate(titleOf(r), 256), Description: truncate(r.Overview, 250), Footer: searchFooter(r)}
 		if r.PosterPath != "" {
 			e.Thumbnail = posterBase + r.PosterPath
 		}
@@ -151,4 +151,97 @@ func clipLines(lines []string, max int) string {
 		return truncate(lines[0], max)
 	}
 	return b.String()
+}
+
+// statusParts is what /status shows after a request's title: the plugin's
+// own wording while Silo sends it (it replaces the generic processing state),
+// otherwise Silo's state in a few words, then the reason a request was
+// declined or withdrawn. Callers run each part through core.Clean.
+func statusParts(r core.Request) []string {
+	var parts []string
+	if r.Label != "" {
+		parts = append(parts, r.Label, r.Detail)
+	} else {
+		parts = append(parts, stateText(requestState(r)))
+	}
+	if r.Outcome == core.OutcomeDeclined || r.Outcome == core.OutcomeCancelled {
+		parts = append(parts, r.OutcomeReason)
+	}
+	return parts
+}
+
+// requestState is Silo's state, worked out from outcome and status when an
+// older Silo leaves it out.
+func requestState(r core.Request) string {
+	switch {
+	case r.State != "":
+		return r.State
+	case r.Outcome != "" && r.Outcome != core.OutcomeActive:
+		return string(r.Outcome)
+	}
+	switch r.Status {
+	case core.StatusQueued, core.StatusDownloading:
+		return "processing"
+	case core.StatusCompleted:
+		return "available"
+	}
+	return string(r.Status)
+}
+
+// stateText puts one of Silo's request states in a member's words.
+func stateText(state string) string {
+	switch state {
+	case "pending":
+		return "Waiting for approval"
+	case "approved":
+		return "Approved"
+	case "processing":
+		return "Being added"
+	case "partially_available":
+		return "Partly on NotCinema"
+	case "available":
+		return "On NotCinema"
+	case "declined":
+		return "Declined"
+	case "cancelled":
+		return "Cancelled"
+	case "failed":
+		return "Could not be added"
+	}
+	return humanize(state)
+}
+
+// reasonText puts Silo's reason a title cannot be requested in a member's words.
+func reasonText(reason string) string {
+	switch reason {
+	case "already_available":
+		return "On NotCinema"
+	case "already_requested":
+		return "Already requested"
+	}
+	return humanize(reason)
+}
+
+// humanize turns an unknown code such as "quota_exceeded" into "Quota exceeded".
+func humanize(code string) string {
+	code = strings.TrimSpace(strings.ReplaceAll(code, "_", " "))
+	if code == "" {
+		return ""
+	}
+	r := []rune(code)
+	return strings.ToUpper(string(r[0])) + string(r[1:])
+}
+
+// searchFooter is the line under a search result: the plugin's wording when
+// sent, else the request's state, else why it cannot be requested.
+func searchFooter(r core.SearchResult) string {
+	switch {
+	case r.StateLabel != "":
+		return core.Clean(r.StateLabel)
+	case r.State != "":
+		return core.Clean(stateText(r.State))
+	case !r.Requestable && r.Reason != "":
+		return core.Clean(reasonText(r.Reason))
+	}
+	return ""
 }

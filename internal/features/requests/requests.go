@@ -121,8 +121,8 @@ func (f *Feature) status(ctx context.Context, in *core.Interaction) error {
 	lines := make([]string, 0, len(rs))
 	for _, r := range rs {
 		l := "**" + r.Name + "**"
-		for _, part := range []string{core.Clean(r.Label), core.Clean(r.Detail)} {
-			if part != "" {
+		for _, part := range statusParts(r) {
+			if part = core.Clean(part); part != "" {
 				l += " · " + part
 			}
 		}

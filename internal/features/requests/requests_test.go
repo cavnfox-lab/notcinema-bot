@@ -501,6 +501,56 @@ func leakIn(m core.Message) string {
 	return ""
 }
 
+// Rows as the Silo adapter maps them from listMyRequests: wording only while
+// queued or downloading, state always, outcome_reason on a decline.
+func TestStatus_StateWithoutWording(t *testing.T) {
+	_, f, s, _ := setup(t)
+	s.mine = []core.Request{
+		{Name: "Heat", State: "processing", Status: core.StatusDownloading, Outcome: core.OutcomeActive, Label: "Searching", Detail: "Looking for a release"},
+		{Name: "Game of Thrones", State: "pending", Status: core.StatusPending, Outcome: core.OutcomeActive},
+		{Name: "The Matrix", State: "declined", Status: core.StatusPending, Outcome: core.OutcomeDeclined, OutcomeReason: "Not on any service yet."},
+		{Name: "Pulp Fiction", State: "available", Status: core.StatusCompleted, Outcome: core.OutcomeActive},
+		{Name: "Lost", State: "partially_available", Status: core.StatusCompleted, Outcome: core.OutcomeActive},
+		{Name: "Dune", State: "failed", Status: core.StatusQueued, Outcome: core.OutcomeFailed, OutcomeReason: "HolyArrs at holyarrs.lan said no"},
+		{Name: "Old", Status: core.StatusApproved, Outcome: core.OutcomeCancelled},
+	}
+	if err := f.DC.Invoke(ctx, &core.Interaction{Command: "status", UserID: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := last(t, f)
+	want := strings.Join([]string{
+		"**Heat** · Searching · Looking for a release",
+		"**Game of Thrones** · Waiting for approval",
+		"**The Matrix** · Declined · Not on any service yet.",
+		"**Pulp Fiction** · On NotCinema",
+		"**Lost** · Partly on NotCinema",
+		"**Dune** · Could not be added",
+		"**Old** · Cancelled",
+	}, "\n")
+	if m.Content != want {
+		t.Fatalf("got\n%s\nwant\n%s", m.Content, want)
+	}
+}
+
+func TestSearch_FooterFromState(t *testing.T) {
+	_, f, s, _ := setup(t)
+	s.results = []core.SearchResult{
+		{TMDBID: 1, Kind: core.KindMovie, Name: "A", State: "pending", Reason: "already_requested"},
+		{TMDBID: 2, Kind: core.KindMovie, Name: "B", Reason: "already_available", ContentID: "movie:b"},
+		{TMDBID: 3, Kind: core.KindMovie, Name: "C", Reason: "quota_exceeded"},
+		{TMDBID: 4, Kind: core.KindMovie, Name: "D", Requestable: true},
+	}
+	_ = slash(f, "1", "search", "query", "x")
+	m, _ := last(t, f)
+	var got []string
+	for _, e := range m.Embeds {
+		got = append(got, e.Footer)
+	}
+	if strings.Join(got, "|") != "Waiting for approval|On NotCinema|Quota exceeded|" {
+		t.Fatalf("footers %q", got)
+	}
+}
+
 func TestCopy_NoHolyArrs(t *testing.T) {
 	const bad1, bad2 = "HolyArrs answered HTTP 500", "x.lan"
 	_, f, s, _ := setup(t)
