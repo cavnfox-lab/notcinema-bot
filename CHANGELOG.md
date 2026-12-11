@@ -4,6 +4,8 @@
 
 Fixes found by checking the bot against the Silo the homelab runs.
 
+- Image: carries the `org.opencontainers.image.source` label so GHCR links the package to
+  this repository (0.1.0's push was refused without it; 0.1.0 was never published).
 - Shows: Silo's media type is `series`, not `tv`. Shows can be searched and requested again;
   other media types are skipped, and a detail of another type than the one asked for is
   refused, so a show's Request button can no longer request an unrelated movie.

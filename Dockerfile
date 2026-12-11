@@ -11,6 +11,11 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -
 RUN mkdir -p /out/data
 
 FROM gcr.io/distroless/static-debian12:nonroot
+# GHCR links the package to this repo by the source label; without it the
+# first push from Actions is refused.
+LABEL org.opencontainers.image.source="https://github.com/cavnfox-lab/notcinema-bot" \
+      org.opencontainers.image.description="NotCinema Discord bot" \
+      org.opencontainers.image.licenses="MIT"
 COPY --from=build /notcinema-bot /notcinema-bot
 COPY --from=build --chown=65532:65532 /out/data /data
 USER 65532
