@@ -132,8 +132,12 @@ func (a adminClient) KeysOf(ctx context.Context, userID string) ([]core.BotKey, 
 }
 
 // DeleteKey removes a key. A key that is already gone counts as done.
+// Silo guards the delete with a precondition and answers 428 without
+// If-Match; "*" deletes whatever revision the key is at. What may be deleted
+// is decided before this call (label and owner checks in people).
 func (a adminClient) DeleteKey(ctx context.Context, id string) error {
-	_, err := a.c.admin(ctx, "delete key", http.MethodDelete, "/api/v2/admin/api-keys/"+url.PathEscape(id), nil, nil, nil)
+	hdr := http.Header{"If-Match": {"*"}}
+	_, err := a.c.callH(ctx, "delete key", http.MethodDelete, "/api/v2/admin/api-keys/"+url.PathEscape(id), nil, a.c.adminKey, "", hdr, nil, nil)
 	if errors.Is(err, core.ErrNotFound) {
 		return nil
 	}

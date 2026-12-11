@@ -288,6 +288,48 @@ func TestDeleteKey_204(t *testing.T) {
 	}
 }
 
+// Silo's delete runs a guarded precondition: no If-Match is a 428.
+func TestDeleteKey_SendsIfMatchStar(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "DELETE" || r.URL.Path != "/api/v2/admin/api-keys/k1" {
+			t.Errorf("%s %s", r.Method, r.URL)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+adminKey {
+			t.Errorf("not the admin key")
+		}
+		if r.Header.Get("If-Match") != "*" {
+			w.WriteHeader(428)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	if err := c.Admin().DeleteKey(context.Background(), "k1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteKey_PreconditionIsFailure(t *testing.T) {
+	for _, code := range []int{412, 428} {
+		c := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) })
+		if err := c.Admin().DeleteKey(context.Background(), "k1"); err == nil {
+			t.Fatalf("%d: no error", code)
+		}
+	}
+}
+
+// Only the delete carries If-Match; other admin calls do not.
+func TestIfMatch_OnlyOnDelete(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-Match") != "" {
+			t.Errorf("If-Match on %s %s", r.Method, r.URL.Path)
+		}
+		reply(t, w, "keys.json")
+	})
+	if _, err := c.Admin().KeysOf(context.Background(), "u1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestErrors_Mapping(t *testing.T) {
 	status := 404
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })

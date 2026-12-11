@@ -61,6 +61,11 @@ func (r retryErr) RetryAfter() time.Duration { return r.after }
 
 // call performs one request. Errors name the operation, never a key.
 func (c *Client) call(ctx context.Context, op, method, path string, q url.Values, key, profile string, body, out any) (int, error) {
+	return c.callH(ctx, op, method, path, q, key, profile, nil, body, out)
+}
+
+// callH is call with extra request headers (for example If-Match).
+func (c *Client) callH(ctx context.Context, op, method, path string, q url.Values, key, profile string, hdr http.Header, body, out any) (int, error) {
 	u := *c.base
 	u.Path = strings.TrimRight(u.Path, "/") + path
 	u.RawQuery = q.Encode()
@@ -83,6 +88,11 @@ func (c *Client) call(ctx context.Context, op, method, path string, q url.Values
 	}
 	if profile != "" {
 		req.Header.Set("X-Profile-Id", profile)
+	}
+	for k, vs := range hdr {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
