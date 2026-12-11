@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/cavnfox-lab/notcinema-bot/internal/core"
@@ -80,16 +81,15 @@ func TestDiscordLinks_Pages(t *testing.T) {
 }
 
 func TestDiscordLinks_PageLoopBounded(t *testing.T) {
-	n := 0
+	var n atomic.Int32
 	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		n++
-		jsonOut(w, fmt.Sprintf(`{"pagination":{"next":%d},"results":[]}`, n+1))
+		jsonOut(w, fmt.Sprintf(`{"pagination":{"next":%d},"results":[]}`, n.Add(1)+1))
 	})
 	if _, err := c.DiscordLinks(context.Background()); !errors.Is(err, core.ErrUnavailable) {
 		t.Fatalf("err %v", err)
 	}
-	if n > 25 {
-		t.Fatalf("too many calls: %d", n)
+	if n.Load() > 25 {
+		t.Fatalf("too many calls: %d", n.Load())
 	}
 }
 
@@ -108,10 +108,39 @@ func TestDiscordLinks_Unauthorized(t *testing.T) {
 
 func TestDiscordLinks_Transport(t *testing.T) {
 	s := httptest.NewServer(http.NotFoundHandler())
-	url := s.URL
+	addr := s.URL
 	s.Close()
-	_, err := New(url, token, nil).DiscordLinks(context.Background())
+	_, err := New(addr, token, nil).DiscordLinks(context.Background())
 	if !errors.Is(err, core.ErrUnavailable) || strings.Contains(err.Error(), token) {
 		t.Fatalf("err %v", err)
+	}
+}
+
+func dupServer(t *testing.T, users string) *Client {
+	return serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v3/core/users/" {
+			jsonOut(w, `{"pagination":{"next":0},"results":`+users+`}`)
+			return
+		}
+		jsonOut(w, `{"pagination":{"next":0},"results":[{"user":1,"identifier":"d"},{"user":2,"identifier":"d"},{"user":1,"identifier":"e"}]}`)
+	})
+}
+
+func TestDiscordLinks_DuplicateIdentifier(t *testing.T) {
+	c := dupServer(t, `[{"pk":1,"uuid":"U1","is_active":true},{"pk":2,"uuid":"U2","is_active":true}]`)
+	got, err := c.DiscordLinks(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["d"]; ok || got["e"] != "u1" || len(got) != 1 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestDiscordLinks_DuplicateInactiveIgnored(t *testing.T) {
+	c := dupServer(t, `[{"pk":1,"uuid":"U1","is_active":false},{"pk":2,"uuid":"U2","is_active":true}]`)
+	got, err := c.DiscordLinks(context.Background())
+	if err != nil || got["d"] != "u2" {
+		t.Fatalf("got %v, %v", got, err)
 	}
 }

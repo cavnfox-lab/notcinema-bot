@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -140,10 +141,19 @@ func (c *Client) DiscordLinks(ctx context.Context) (map[string]string, error) {
 		return nil, err
 	}
 	out := map[string]string{}
+	dup := map[string]bool{}
 	for _, x := range conns {
-		if id, ok := uuids[x.User]; ok && x.Identifier != "" {
-			out[x.Identifier] = id
+		id, ok := uuids[x.User]
+		if !ok || x.Identifier == "" || dup[x.Identifier] {
+			continue
 		}
+		if prev, seen := out[x.Identifier]; seen && prev != id {
+			delete(out, x.Identifier)
+			dup[x.Identifier] = true
+			slog.Warn("authentik: Discord id linked to two users, ignoring it", "discord_id", x.Identifier)
+			continue
+		}
+		out[x.Identifier] = id
 	}
 	return out, nil
 }
