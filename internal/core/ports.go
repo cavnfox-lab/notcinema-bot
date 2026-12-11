@@ -89,8 +89,20 @@ type Message struct {
 	Content string
 	Embeds  []Embed
 	Rows    [][]Button // up to 5 rows of up to 5 buttons
+	Select  *Select    // an optional menu, shown above the button rows
 	Files   []File
 }
+
+// Select is a menu of choices. A press delivers the chosen Values.
+type Select struct {
+	CustomID    string // "<feature>:<action>[:<arg>]", at most 100 characters
+	Placeholder string
+	Options     []SelectOption // at most 25
+	Max         int            // most choices at once; 0 means 1
+}
+
+// SelectOption is one choice in a Select. Value is at most 100 characters.
+type SelectOption struct{ Label, Value string }
 
 type Embed struct {
 	Title       string
@@ -176,7 +188,8 @@ type Interaction struct {
 
 	Command  string            // "request", or "purge-vote start" for a sub-command
 	Options  map[string]string // values as text
-	CustomID string            // set for button presses
+	CustomID string            // set for button and menu presses
+	Values   []string          // the choices made in a menu
 }
 
 // InteractionHandler receives every interaction the adapter cannot route to a

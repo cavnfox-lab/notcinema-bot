@@ -770,3 +770,22 @@ func TestScrub(t *testing.T) {
 		t.Error("scrub must keep the chain")
 	}
 }
+
+func TestMessageComponents_SelectFirst(t *testing.T) {
+	m := core.Message{
+		Rows: [][]core.Button{{{Label: "Go", CustomID: "a:b"}}},
+		Select: &core.Select{CustomID: "a:pick", Placeholder: "Pick", Max: 9,
+			Options: []core.SelectOption{{Label: "One", Value: "1"}, {Label: "Two", Value: "2"}}},
+	}
+	got := messageComponents(m)
+	if len(got) != 2 {
+		t.Fatalf("rows: %d", len(got))
+	}
+	menu := got[0].(discordgo.ActionsRow).Components[0].(discordgo.SelectMenu)
+	if menu.CustomID != "a:pick" || menu.MaxValues != 2 || len(menu.Options) != 2 || menu.Options[1].Value != "2" {
+		t.Errorf("menu: %+v", menu)
+	}
+	if _, ok := got[1].(discordgo.ActionsRow).Components[0].(discordgo.Button); !ok {
+		t.Errorf("buttons must follow the menu")
+	}
+}

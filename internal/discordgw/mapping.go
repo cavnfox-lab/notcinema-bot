@@ -79,6 +79,28 @@ func toComponents(rows [][]core.Button) []discordgo.MessageComponent {
 	return out
 }
 
+// messageComponents maps a message's menu (first) and button rows.
+func messageComponents(m core.Message) []discordgo.MessageComponent {
+	out := toComponents(m.Rows)
+	if m.Select == nil || len(m.Select.Options) == 0 {
+		return out
+	}
+	s := m.Select
+	maxV := max(s.Max, 1)
+	maxV = min(maxV, len(s.Options))
+	menu := discordgo.SelectMenu{
+		MenuType:    discordgo.StringSelectMenu,
+		CustomID:    s.CustomID,
+		Placeholder: s.Placeholder,
+		MaxValues:   maxV,
+	}
+	for _, o := range s.Options {
+		menu.Options = append(menu.Options, discordgo.SelectMenuOption{Label: o.Label, Value: o.Value})
+	}
+	row := discordgo.ActionsRow{Components: []discordgo.MessageComponent{menu}}
+	return append([]discordgo.MessageComponent{row}, out...)
+}
+
 func toEmbed(e core.Embed) *discordgo.MessageEmbed {
 	out := &discordgo.MessageEmbed{
 		Type:        discordgo.EmbedTypeRich,
@@ -141,7 +163,7 @@ func toSend(m core.Message) *discordgo.MessageSend {
 	return &discordgo.MessageSend{
 		Content:         m.Content,
 		Embeds:          toEmbeds(m.Embeds),
-		Components:      toComponents(m.Rows),
+		Components:      messageComponents(m),
 		Files:           toFiles(m.Files),
 		AllowedMentions: allowedMentions(),
 	}
@@ -153,7 +175,7 @@ func toSend(m core.Message) *discordgo.MessageSend {
 func toEdit(channelID, messageID string, m core.Message) *discordgo.MessageEdit {
 	content := m.Content
 	embeds := toEmbeds(m.Embeds)
-	components := toComponents(m.Rows)
+	components := messageComponents(m)
 	keep := []*discordgo.MessageAttachment{}
 	return &discordgo.MessageEdit{
 		ID:              messageID,
@@ -174,7 +196,7 @@ func toResponse(m core.Message, ephemeral bool) *discordgo.InteractionResponse {
 		Data: &discordgo.InteractionResponseData{
 			Content:         m.Content,
 			Embeds:          toEmbeds(m.Embeds),
-			Components:      toComponents(m.Rows),
+			Components:      messageComponents(m),
 			Files:           toFiles(m.Files),
 			AllowedMentions: allowedMentions(),
 			Flags:           flags(ephemeral),
@@ -198,7 +220,7 @@ func toUpdateResponse(m core.Message) *discordgo.InteractionResponse {
 		Data: &discordgo.InteractionResponseData{
 			Content:         m.Content,
 			Embeds:          toEmbeds(m.Embeds),
-			Components:      toComponents(m.Rows),
+			Components:      messageComponents(m),
 			Files:           toFiles(m.Files),
 			Attachments:     &keep,
 			AllowedMentions: allowedMentions(),
@@ -211,7 +233,7 @@ func toFollowUp(m core.Message, ephemeral bool) *discordgo.WebhookParams {
 	return &discordgo.WebhookParams{
 		Content:         m.Content,
 		Embeds:          toEmbeds(m.Embeds),
-		Components:      toComponents(m.Rows),
+		Components:      messageComponents(m),
 		Files:           toFiles(m.Files),
 		AllowedMentions: allowedMentions(),
 		Flags:           flags(ephemeral),
@@ -486,6 +508,7 @@ func toInteraction(i *discordgo.Interaction, adminRoleID string) (in *core.Inter
 			return nil, false
 		}
 		in.CustomID = d.CustomID
+		in.Values = d.Values
 		if i.Message != nil {
 			in.MessageID = i.Message.ID
 		}
